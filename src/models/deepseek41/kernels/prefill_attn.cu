@@ -54,12 +54,7 @@ constexpr size_t kSmemBytes = (size_t) (kBlockHeads * kLd + kMmaCells * kLd + kB
                               (2 * (size_t) kBlockHeads * kSpLd + 2 * kBlockHeads) * sizeof(float) +
                               kMmaCells * sizeof(int);
 
-__device__ __forceinline__ void rotate_pair(float& x0, float& x1, float pos, float step, float mscale, bool inverse) {
-    float s, c;
-    sincosf(pos * step, &s, &c);
-    c *= mscale;
-    s *= mscale;
-    if (inverse) s = -s;
+__device__ __forceinline__ void rotate_pair_cs(float& x0, float& x1, float c, float s) {
     const float a = x0 * c - x1 * s;
     const float b = x0 * s + x1 * c;
     x0 = a;
@@ -371,8 +366,12 @@ __global__ void __launch_bounds__(kThreads, 1) mqa_tc_fused_kernel(MqaArgs a, bo
         float y0 = acc[j][2] * i1, y1 = acc[j][3] * i1;
         if (dq == 7) {
             const float step = a.rope.step[(dd - kAttnNopeDim) >> 1];
-            rotate_pair(x0, x1, pos_f, step, a.rope.mscale, true);
-            rotate_pair(y0, y1, pos_f, step, a.rope.mscale, true);
+            float s, c;
+            sincosf(pos_f * step, &s, &c);
+            c *= a.rope.mscale;
+            s *= -a.rope.mscale;   // inverse rotation
+            rotate_pair_cs(x0, x1, c, s);
+            rotate_pair_cs(y0, y1, c, s);
         }
         *reinterpret_cast<float2*>(a.out + ((size_t) t * kAttnHeads + h0 + row) * kAttnHeadDim + dd) = make_float2(x0, x1);
         *reinterpret_cast<float2*>(a.out + ((size_t) t * kAttnHeads + h0 + row + 8) * kAttnHeadDim + dd) = make_float2(y0, y1);
