@@ -39,6 +39,10 @@ PrefillFfnImpl::~PrefillFfnImpl() {
     }
     for (int i = 0; i < 2; ++i)
         if (h_done_[i]) cudaEventDestroy(h_done_[i]);
+    for (int i = 0; i < 2; ++i) {
+        if (share_start_ev_[i]) cudaEventDestroy(share_start_ev_[i]);
+        if (share_end_ev_[i]) cudaEventDestroy(share_end_ev_[i]);
+    }
     if (cpu_hrows_done_ev_) cudaEventDestroy(cpu_hrows_done_ev_);
     if (ring_free_) cudaEventDestroy(ring_free_);
     if (ids_ev_in_) cudaEventDestroy(ids_ev_in_);
@@ -175,6 +179,8 @@ bool PrefillFfnImpl::init(std::string& err) {
                  cudaEventCreateWithFlags(&dq_done_[i], cudaEventDisableTiming) == cudaSuccess &&
                  cudaEventCreateWithFlags(&dq_free_[i], cudaEventDisableTiming) == cudaSuccess;
         }
+        for (int i = 0; i < 2; ++i)
+            ok = ok && cudaEventCreate(&share_start_ev_[i]) == cudaSuccess && cudaEventCreate(&share_end_ev_[i]) == cudaSuccess;
         ok = ok && cudaStreamCreateWithFlags(&dq_st_, cudaStreamNonBlocking) == cudaSuccess &&
              cublasCreate(&blas_) == CUBLAS_STATUS_SUCCESS;
     }
@@ -295,6 +301,7 @@ void PrefillFfnImpl::detach() {
     }
     for (int i = 0; i < 2; ++i)
         if (h_done_[i]) cudaEventSynchronize(h_done_[i]);
+    for (int i = 0; i < 2; ++i) share_span_armed_[i] = false;
     for (const auto& o : pf_out_) pf_events_.push_back(o.first);
     pf_out_.clear();
     pf_ready_ = 0;
@@ -489,6 +496,7 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     }
     const int buf = il & 1;
     if (!stage_ok(cudaEventSynchronize(h_done_[buf]), err)) return false;
+    if (layer_is_exl3(el)) sample_share_span(buf);
     if (layer_is_exl3(el)) {
         ahead_primed_ = false;
         if (m_.cards() > 1 && (run_layers_ <= 0 || il == tier_lo_ + run_layers_ - 1) && !wait_cpu_rows(err))

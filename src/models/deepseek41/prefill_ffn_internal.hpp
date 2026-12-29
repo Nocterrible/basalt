@@ -134,6 +134,7 @@ private:
     // prefill_ffn_stq.cpp
     bool routed_stq(int il, int T, const float* x, bool x_pre_staged, const float* w, float* out,
                     cudaStream_t st, std::string& err);
+    void sample_share_span(int buf);
 
     struct Share {
         CpuRows cpu;
@@ -303,6 +304,9 @@ private:
     cudaEvent_t cpu_hrows_done_ev_ = nullptr;
     bool cpu_hrows_pending_ = false;
     cudaEvent_t h_done_[2] = {nullptr, nullptr};
+    cudaEvent_t share_start_ev_[2] = {nullptr, nullptr}, share_end_ev_[2] = {nullptr, nullptr};
+    bool share_span_armed_[2] = {false, false};
+    double share_gpu_s_ = 0.0;   // 0.6-alpha EMA of the routed GPU span, seconds
     basalt::prefill::mmq::Context ctx_;
     bool has_stq_ = false, all_stq_ = false;
     cublasHandle_t blas_ = nullptr;
