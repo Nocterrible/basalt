@@ -46,11 +46,12 @@ using mqa_tc::mma16816_hacc;
 constexpr int kMmaCells = 32;
 constexpr int kLd = kAttnHeadDim + 8;   // 520 halves (zero bank conflicts for ldmatrix)
 constexpr int kPLd = kMmaCells + 8;     // 40 halves
+constexpr int kSpLd = kMmaCells + 1;    // 33 floats: row-stride padding (bank-conflict-free sp)
 constexpr int kBlockHeads = 32;         // 2 blocks of 32 heads = 64 heads total
 constexpr int kThreads = 512;           // 16 warps/block (4 warps/sub-core)
 
 constexpr size_t kSmemBytes = (size_t) (kBlockHeads * kLd + kMmaCells * kLd + kBlockHeads * kPLd) * 2 +
-                              (2 * (size_t) kBlockHeads * kMmaCells + 2 * kBlockHeads) * sizeof(float) +
+                              (2 * (size_t) kBlockHeads * kSpLd + 2 * kBlockHeads) * sizeof(float) +
                               kMmaCells * sizeof(int);
 
 __device__ __forceinline__ void rotate_pair(float& x0, float& x1, float pos, float step, float mscale, bool inverse) {
@@ -78,8 +79,8 @@ __global__ void __launch_bounds__(kThreads, 1) mqa_tc_fused_kernel(MqaArgs a, bo
     uint16_t* qh = reinterpret_cast<uint16_t*>(smraw);
     uint16_t* ks = qh + M * kLd;
     uint16_t* ph = ks + kMmaCells * kLd;
-    float* sp = reinterpret_cast<float*>(ph + M * kPLd);   // [2][M][32]
-    float* alpha_s = sp + 2 * M * kMmaCells;
+    float* sp = reinterpret_cast<float*>(ph + M * kPLd);   // [2][M][kSpLd]
+    float* alpha_s = sp + 2 * M * kSpLd;
     float* l_s = alpha_s + M;
     int* row_ok = reinterpret_cast<int*>(l_s + M);
 
@@ -141,36 +142,39 @@ __global__ void __launch_bounds__(kThreads, 1) mqa_tc_fused_kernel(MqaArgs a, bo
             }
             const int row = rg * 16 + (lane >> 2);
             const int col = cp * 8 + (lane & 3) * 2;
-            sp[(kh * M + row) * 32 + col] = cf[0];
-            sp[(kh * M + row) * 32 + col + 1] = cf[1];
-            sp[(kh * M + row + 8) * 32 + col] = cf[2];
-            sp[(kh * M + row + 8) * 32 + col + 1] = cf[3];
+            sp[(kh * M + row) * kSpLd + col] = cf[0];
+            sp[(kh * M + row) * kSpLd + col + 1] = cf[1];
+            sp[(kh * M + row + 8) * kSpLd + col] = cf[2];
+            sp[(kh * M + row + 8) * kSpLd + col + 1] = cf[3];
         }
         __syncthreads();
 
-        // Online softmax: 2 heads/warp, 1 lane/key.
+        // Online softmax: 2 heads/warp, 1 lane/key; both heads' shfl reductions interleaved.
         const bool valid_lane = row_ok[lane] != 0;
+        const int ha = w * 2, hb = ha + 1;
+        const float sc0 = valid_lane ? (sp[ha * kSpLd + lane] + sp[(M + ha) * kSpLd + lane]) : -INFINITY;
+        const float sc1 = valid_lane ? (sp[hb * kSpLd + lane] + sp[(M + hb) * kSpLd + lane]) : -INFINITY;
+        float mx0 = sc0, mx1 = sc1;
 #pragma unroll
-        for (int hh = 0; hh < 2; ++hh) {
-            const int h = w * 2 + hh;
-            const float sc = valid_lane ? (sp[h * 32 + lane] + sp[(M + h) * 32 + lane]) : -INFINITY;
-            float mx = sc;
-#pragma unroll
-            for (int o = 16; o; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
-            const float nm = fmaxf(m[hh], mx);
-            const float alpha = __expf(m[hh] - nm);
-            const float p = valid_lane ? __expf(sc - nm) : 0.f;
-            float sum = p;
-#pragma unroll
-            for (int o = 16; o; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-            l[hh] = l[hh] * alpha + sum;
-            m[hh] = nm;
-            ph[h * kPLd + lane] = __half_as_ushort(__float2half_rn(p));
-            if (lane == 0) {
-                alpha_s[h] = alpha;
-                l_s[h] = l[hh];
-            }
+        for (int o = 16; o; o >>= 1) {
+            mx0 = fmaxf(mx0, __shfl_xor_sync(0xffffffffu, mx0, o));
+            mx1 = fmaxf(mx1, __shfl_xor_sync(0xffffffffu, mx1, o));
         }
+        const float nm0 = fmaxf(m[0], mx0), nm1 = fmaxf(m[1], mx1);
+        const float alpha0 = __expf(m[0] - nm0), alpha1 = __expf(m[1] - nm1);
+        const float p0 = valid_lane ? __expf(sc0 - nm0) : 0.f;
+        const float p1 = valid_lane ? __expf(sc1 - nm1) : 0.f;
+        float sum0 = p0, sum1 = p1;
+#pragma unroll
+        for (int o = 16; o; o >>= 1) {
+            sum0 += __shfl_xor_sync(0xffffffffu, sum0, o);
+            sum1 += __shfl_xor_sync(0xffffffffu, sum1, o);
+        }
+        l[0] = l[0] * alpha0 + sum0; l[1] = l[1] * alpha1 + sum1;
+        m[0] = nm0; m[1] = nm1;
+        ph[ha * kPLd + lane] = __half_as_ushort(__float2half_rn(p0));
+        ph[hb * kPLd + lane] = __half_as_ushort(__float2half_rn(p1));
+        if (lane == 0) { alpha_s[ha] = alpha0; alpha_s[hb] = alpha1; l_s[ha] = l[0]; l_s[hb] = l[1]; }
         __syncthreads();
 
         // O = O * alpha + P V (fp32-accumulate MMA directly into acc[]).
