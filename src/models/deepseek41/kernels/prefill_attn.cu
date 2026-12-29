@@ -253,28 +253,36 @@ __global__ void __launch_bounds__(kThreads, 1) mqa_tc_fused_kernel(MqaArgs a, bo
     }
 
     // Phase 2: Selected compressed rows (FP4 packed or FP16).
-    for (int j0 = 0; j0 < n_sel; j0 += kMmaCells) {
-        const int j = j0 + c_load;
-        int r = -1;
-        if (j < n_sel) {
-            const int id_c = sel_row[j];
-            if (id_c >= 0 && id_c < comp_lim) r = id_c;
-        }
-        const bool any = __syncthreads_or(r >= 0);
-        if (!any) continue;
-        if (l16 == 0) row_ok[c_load] = r >= 0 ? 1 : 0;
-        uint16_t* dst = ks + c_load * kLd + l16 * 32;
-        if constexpr (kPacked) {
-            if (r >= 0) {
-                const uint8_t* row = comp_base + (size_t) r * kCompRowBytes;
-                const uint4 q = reinterpret_cast<const uint4*>(row)[l16];
-                const uint16_t sc16 = reinterpret_cast<const uint16_t*>(row + kLatent / 2)[l16];
+    if constexpr (kPacked) {
+        // Prefetch: the next compressed tile's raw words are loaded into registers across the current tile's compute.
+        struct CompRaw { int r; uint4 q; uint16_t sc16; };   // raw payload of one compressed tile row slice; r < 0 => invalid/padding
+        auto fetch_comp = [&](int j0) {
+            int rr = -1;
+            const int j = j0 + c_load;
+            if (j < n_sel) {
+                const int idc = sel_row[j];
+                if (idc >= 0 && idc < comp_lim) rr = idc;
+            }
+            uint4 q = make_uint4(0, 0, 0, 0);
+            uint16_t sc = 0;
+            if (rr >= 0) {
+                const uint8_t* row = comp_base + (size_t) rr * kCompRowBytes;
+                q = reinterpret_cast<const uint4*>(row)[l16];
+                sc = reinterpret_cast<const uint16_t*>(row + kLatent / 2)[l16];
+            }
+            return CompRaw{rr, q, sc};
+        };
+        auto store_comp = [&](const CompRaw& f) {
+            if (l16 == 0) row_ok[c_load] = f.r >= 0 ? 1 : 0;
+            uint16_t* dst = ks + c_load * kLd + l16 * 32;
+            if (f.r >= 0) {
+                const uint16_t sc16 = f.sc16;
                 const __half2 hs0 = __half2half2(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) (sc16 & 0xffu), __NV_E4M3)));
                 const __half2 hs1 = __half2half2(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) (sc16 >> 8), __NV_E4M3)));
-                *reinterpret_cast<uint4*>(dst) = fp4x8_to_h8(q.x, hs0);
-                *reinterpret_cast<uint4*>(dst + 8) = fp4x8_to_h8(q.y, hs0);
-                *reinterpret_cast<uint4*>(dst + 16) = fp4x8_to_h8(q.z, hs1);
-                *reinterpret_cast<uint4*>(dst + 24) = fp4x8_to_h8(q.w, hs1);
+                *reinterpret_cast<uint4*>(dst) = fp4x8_to_h8(f.q.x, hs0);
+                *reinterpret_cast<uint4*>(dst + 8) = fp4x8_to_h8(f.q.y, hs0);
+                *reinterpret_cast<uint4*>(dst + 16) = fp4x8_to_h8(f.q.z, hs1);
+                *reinterpret_cast<uint4*>(dst + 24) = fp4x8_to_h8(f.q.w, hs1);
             } else {
                 const uint4 z = make_uint4(0, 0, 0, 0);
                 *reinterpret_cast<uint4*>(dst) = z;
@@ -282,23 +290,69 @@ __global__ void __launch_bounds__(kThreads, 1) mqa_tc_fused_kernel(MqaArgs a, bo
                 *reinterpret_cast<uint4*>(dst + 16) = z;
                 *reinterpret_cast<uint4*>(dst + 24) = z;
             }
-        } else {
-            if (r >= 0) {
-                const uint4* src = reinterpret_cast<const uint4*>(comp_base + (size_t) r * kAttnHeadDim * 2) + l16 * 4;
-                *reinterpret_cast<uint4*>(dst) = src[0];
-                *reinterpret_cast<uint4*>(dst + 8) = src[1];
-                *reinterpret_cast<uint4*>(dst + 16) = src[2];
-                *reinterpret_cast<uint4*>(dst + 24) = src[3];
-            } else {
-                const uint4 z = make_uint4(0, 0, 0, 0);
-                *reinterpret_cast<uint4*>(dst) = z;
-                *reinterpret_cast<uint4*>(dst + 8) = z;
-                *reinterpret_cast<uint4*>(dst + 16) = z;
-                *reinterpret_cast<uint4*>(dst + 24) = z;
+        };
+        if (n_sel > 0) {
+            CompRaw f = fetch_comp(0);
+            for (int j0 = 0; j0 < n_sel; j0 += kMmaCells) {
+                const bool any = __syncthreads_or(f.r >= 0);   // protect ks from the previous PV + skip vote for the prefetched tile
+                if (!any) {
+                    if (j0 + kMmaCells < n_sel) f = fetch_comp(j0 + kMmaCells);
+                    continue;
+                }
+                store_comp(f);
+                __syncthreads();                               // ks and row_ok ready for run_mma_tile
+                if (j0 + kMmaCells < n_sel) f = fetch_comp(j0 + kMmaCells);   // next tile's loads in flight across run_mma_tile
+                run_mma_tile();
             }
         }
-        __syncthreads();
-        run_mma_tile();
+    } else {
+        for (int j0 = 0; j0 < n_sel; j0 += kMmaCells) {
+            const int j = j0 + c_load;
+            int r = -1;
+            if (j < n_sel) {
+                const int id_c = sel_row[j];
+                if (id_c >= 0 && id_c < comp_lim) r = id_c;
+            }
+            const bool any = __syncthreads_or(r >= 0);
+            if (!any) continue;
+            if (l16 == 0) row_ok[c_load] = r >= 0 ? 1 : 0;
+            uint16_t* dst = ks + c_load * kLd + l16 * 32;
+            if constexpr (kPacked) {
+                if (r >= 0) {
+                    const uint8_t* row = comp_base + (size_t) r * kCompRowBytes;
+                    const uint4 q = reinterpret_cast<const uint4*>(row)[l16];
+                    const uint16_t sc16 = reinterpret_cast<const uint16_t*>(row + kLatent / 2)[l16];
+                    const __half2 hs0 = __half2half2(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) (sc16 & 0xffu), __NV_E4M3)));
+                    const __half2 hs1 = __half2half2(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) (sc16 >> 8), __NV_E4M3)));
+                    *reinterpret_cast<uint4*>(dst) = fp4x8_to_h8(q.x, hs0);
+                    *reinterpret_cast<uint4*>(dst + 8) = fp4x8_to_h8(q.y, hs0);
+                    *reinterpret_cast<uint4*>(dst + 16) = fp4x8_to_h8(q.z, hs1);
+                    *reinterpret_cast<uint4*>(dst + 24) = fp4x8_to_h8(q.w, hs1);
+                } else {
+                    const uint4 z = make_uint4(0, 0, 0, 0);
+                    *reinterpret_cast<uint4*>(dst) = z;
+                    *reinterpret_cast<uint4*>(dst + 8) = z;
+                    *reinterpret_cast<uint4*>(dst + 16) = z;
+                    *reinterpret_cast<uint4*>(dst + 24) = z;
+                }
+            } else {
+                if (r >= 0) {
+                    const uint4* src = reinterpret_cast<const uint4*>(comp_base + (size_t) r * kAttnHeadDim * 2) + l16 * 4;
+                    *reinterpret_cast<uint4*>(dst) = src[0];
+                    *reinterpret_cast<uint4*>(dst + 8) = src[1];
+                    *reinterpret_cast<uint4*>(dst + 16) = src[2];
+                    *reinterpret_cast<uint4*>(dst + 24) = src[3];
+                } else {
+                    const uint4 z = make_uint4(0, 0, 0, 0);
+                    *reinterpret_cast<uint4*>(dst) = z;
+                    *reinterpret_cast<uint4*>(dst + 8) = z;
+                    *reinterpret_cast<uint4*>(dst + 16) = z;
+                    *reinterpret_cast<uint4*>(dst + 24) = z;
+                }
+            }
+            __syncthreads();
+            run_mma_tile();
+        }
     }
 
     __syncthreads();
