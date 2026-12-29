@@ -196,8 +196,8 @@ struct Dims {
     bool native_experts = true;       // some layer's experts run the MMQ products; false: every layer's are STQ/EXL3
 };
 
-inline constexpr bool kStqCpuShare = false;   // the STQ/EXL3 routed path computes small pinned-RAM experts on the CPU
-                                              // pool beside its Phase 2 copies (ledger 3692 #1, 3709); off until benched
+inline constexpr bool kStqCpuShare = true;   // the STQ/EXL3 routed path computes small pinned-RAM experts on the CPU
+                                             // pool beside its Phase 2 copies (ledger 3692 #1, 3709); off until benched
 
 /// Device bytes that grow with the chunk: streams and scratch rows, router outputs, the expert inputs, the experts' rows
 /// with their row map, the chunk's q8 input buffer, and the attention's positions and selected rows.
