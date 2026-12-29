@@ -285,16 +285,9 @@ bool MuseGlimmerModel::proj_mat(const std::string& name, int64_t rows, int64_t K
     }
     const int k2 = t ? basalt::kernels::cpu::dense_exl3_k2(t->type) : 0;
     if (k2 != 0) {   // dense EXL3 mul1 (hybrid packs: attention projections and the lm head)
-        const int n_parts = t->n_parts;
-        const int64_t qd = (int64_t) geo().n_head * geo().hd, kd = (int64_t) geo().n_kv * geo().hd;
-        const std::string perr = dense_exl3_parts_error(name + ".weight", n_parts, rows, K, geo().n_embd, qd, kd);
+        const std::string perr = dense_exl3_tensor_error(geo(), name, t, k2, rows, K, UINT64_MAX);
         if (!perr.empty()) {
             err = perr;
-            return false;
-        }
-        if (t->section != "exl3" || t->shape.size() != 2 || (int64_t) t->shape[0] != K ||
-            (int64_t) t->shape[1] != rows || t->bytes != dense_exl3_blob_bytes(rows, K, k2, n_parts)) {
-            err = name + ".weight: malformed dense EXL3 mul1 tensor";
             return false;
         }
         void* p = device_buf(t->bytes);
@@ -303,21 +296,9 @@ bool MuseGlimmerModel::proj_mat(const std::string& name, int64_t rows, int64_t K
             return false;
         }
         core::LoadItem it;
-        it.file = file;
-        it.off = t->offset;
-        it.bytes = t->bytes;
-        it.dev = p;
-        it.device = load_dev_;
+        it.file = file, it.off = t->offset, it.bytes = t->bytes, it.dev = p, it.device = load_dev_;
         reads.add(it);
-        stq.blob = static_cast<const uint8_t*>(p);
-        stq.rows = rows;
-        stq.K = K;
-        stq.rate_n = 0;
-        stq.window = 16;
-        stq.k2 = k2;
-        stq.n_parts = n_parts;
-        dense_exl3_part_ends(name + ".weight", n_parts, rows, qd, kd, stq.part_end);
-        stq.bytes = t->bytes;
+        dense_exl3_stq_mat(geo(), name, t, k2, rows, K, p, stq);
         weight_bytes_ += t->bytes;
         return true;
     }
@@ -334,12 +315,7 @@ uint64_t shared_bytes(const Geometry& g, int64_t context, KvType kv, int session
     p.has_stq_drafter = has_stq_drafter;
     p.drafter_blas = drafter_blas;
     p.mx8 = mx8;
-    if (head_dense) {   // any dense head (EXL3 or PAIR1) makes attach_bytes cover vocab_rows in the head scratch
-        TensorRef t;
-        t.name = "output.weight";
-        t.type = basalt::kernels::cpu::kDenseExl3TypeBase + 12;   // dense_head(p): dense EXL3 type within the admitted set
-        p.tensors.emplace(t.name, std::move(t));
-    }
+    if (head_dense) add_dense_head(p);   // a dense head (EXL3 or PAIR1) makes attach_bytes cover vocab_rows in the scratch
     // Beside them: kernel modules, cuBLAS, stream resources, and with several slots what the others hold before their first
     // cells (logits, rings, window graphs), which no plan counts. A lone session on one card used under 64 MiB of it at 256K
     // tokens with a 4096-token picture.
@@ -387,34 +363,21 @@ bool MuseGlimmerModel::proj_mat_into_dev(const std::string& name, int64_t rows, 
         stq.blob = static_cast<const uint8_t*>(dev_dst);
         stq.rows = rows, stq.K = K, stq.rate_n = rate_n;
         stq.window = basalt::kernels::cpu::stq_pair_window(t->type), stq.bytes = t->bytes;
-        stq.k2 = 0;
-        stq.n_parts = 1;
-        stq.part_end[0] = (int) rows;
+        stq.k2 = 0, stq.n_parts = 1, stq.part_end[0] = (int) rows;
         weight_bytes_ += t->bytes;
         return true;
     }
     const int k2 = t ? basalt::kernels::cpu::dense_exl3_k2(t->type) : 0;
     if (k2 != 0) {   // dense EXL3 mul1 in a layer slab
-        const int n_parts = t->n_parts;
-        const int64_t qd = (int64_t) geo().n_head * geo().hd, kd = (int64_t) geo().n_kv * geo().hd;
-        const std::string perr = dense_exl3_parts_error(name + ".weight", n_parts, rows, K, geo().n_embd, qd, kd);
+        const std::string perr = dense_exl3_tensor_error(geo(), name, t, k2, rows, K, dst_cap);
         if (!perr.empty()) {
             err = perr;
-            return false;
-        }
-        if (t->section != "exl3" || t->shape.size() != 2 || (int64_t) t->shape[0] != K ||
-            (int64_t) t->shape[1] != rows || t->bytes != dense_exl3_blob_bytes(rows, K, k2, n_parts) ||
-            t->bytes > dst_cap) {
-            err = name + ".weight: malformed dense EXL3 mul1 tensor";
             return false;
         }
         core::LoadItem it;
         it.file = file, it.off = t->offset, it.bytes = t->bytes, it.dev = dev_dst, it.device = load_dev_;
         reads.add(it);
-        stq.blob = static_cast<const uint8_t*>(dev_dst);
-        stq.rows = rows, stq.K = K, stq.rate_n = 0, stq.window = 16, stq.k2 = k2, stq.n_parts = n_parts;
-        dense_exl3_part_ends(name + ".weight", n_parts, rows, qd, kd, stq.part_end);
-        stq.bytes = t->bytes;
+        dense_exl3_stq_mat(geo(), name, t, k2, rows, K, dev_dst, stq);
         weight_bytes_ += t->bytes;
         return true;
     }
