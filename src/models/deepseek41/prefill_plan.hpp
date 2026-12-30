@@ -196,8 +196,6 @@ struct Dims {
     bool native_experts = true;       // some layer's experts run the MMQ products; false: every layer's are STQ/EXL3
 };
 
-inline constexpr bool kStqCpuShare = true;   // the STQ/EXL3 routed path computes small pinned-RAM experts on the CPU
-                                              // pool beside its Phase 2 copies (ledger 3692 #1, 3709); ON since the owner ruling (ledgers 3730/3797/3798)
 constexpr int kStqStageRing = 4;   // STQ routed Phase-2 staging ring depth for an all-STQ/EXL3 pack (GO3 curve knee:
                                    // ring 4, -13.5% ffn vs ring 2; ledger 4179/4189). One expert per stage slot.
 
@@ -526,10 +524,10 @@ inline std::vector<int> cpu_small_experts(const std::vector<int>& used, const st
     return take;
 }
 
-/// Whether the STQ/EXL3 routed path may compute a share of its experts on the CPU pool: the kStqCpuShare knob on,
-/// one card, no second card, not reproducible, a real pool. The MMQ path keeps adaptive_cpu_allowed's !has_stq gate.
-inline bool stq_cpu_share_allowed(int cards, bool peer, bool reproducible, int workers, bool stq_share = kStqCpuShare) {
-    return stq_share && cards == 1 && !peer && !reproducible && workers != 1;
+/// Whether the STQ/EXL3 routed path may compute a share of its experts on the CPU pool: one card, no second card,
+/// not reproducible, a real pool. The MMQ path keeps adaptive_cpu_allowed's !has_stq gate.
+inline bool stq_cpu_share_allowed(int cards, bool peer, bool reproducible, int workers) {
+    return cards == 1 && !peer && !reproducible && workers != 1;
 }
 
 struct CpuExpertRows {
