@@ -198,6 +198,8 @@ struct Dims {
 
 inline constexpr bool kStqCpuShare = true;   // the STQ/EXL3 routed path computes small pinned-RAM experts on the CPU
                                               // pool beside its Phase 2 copies (ledger 3692 #1, 3709); ON since the owner ruling (ledgers 3730/3797/3798)
+constexpr int kStqStageRing = 4;   // STQ routed Phase-2 staging ring depth for an all-STQ/EXL3 pack (GO3 curve knee:
+                                   // ring 4, -13.5% ffn vs ring 2; ledger 4179/4189). One expert per stage slot.
 
 /// Device bytes that grow with the chunk: streams and scratch rows, router outputs, the expert inputs, the experts' rows
 /// with their row map, the chunk's q8 input buffer, and the attention's positions and selected rows.
@@ -225,10 +227,10 @@ inline int64_t stage_rows(int64_t n_used, int chunk, int64_t experts = 0) {
 inline uint64_t fixed_bytes(const Dims& d, int chunk) {
     const uint64_t R = (uint64_t) stage_rows(d.n_used, chunk, d.n_expert);
     const uint64_t q8 = (uint64_t) d.n_embd * R * 36 / 32 + (uint64_t) d.n_ff_exp * R * 36 / 32;
-    // An all-STQ/EXL3 pack stages one expert per ring slot, MMQ products kStageExperts.
+    // An all-STQ/EXL3 pack stages kStqStageRing stages of one expert each; the other paths two launches of kStageExperts.
     const uint64_t stage_exp = d.native_experts ? (uint64_t) kStageExperts : 1ull;
     const int extra = engram_scratch_rows(chunk) - chunk;
-    return (uint64_t) extra * d.n_embd * sizeof(float) + q8 + R * (uint64_t) d.n_ff_exp * 8 + 2 * (d.expert_blob_bytes * stage_exp + R * 4) + d.attn_fixed_bytes +
+    return (uint64_t) extra * d.n_embd * sizeof(float) + q8 + R * (uint64_t) d.n_ff_exp * 8 + (d.native_experts ? 2ull : (uint64_t) kStqStageRing) * (d.expert_blob_bytes * stage_exp + R * 4) + d.attn_fixed_bytes +
            d.stq_dq_bytes;
 }
 

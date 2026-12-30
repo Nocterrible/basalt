@@ -249,7 +249,8 @@ private:
         cudaEvent_t copied = nullptr, done = nullptr;
         int64_t blob_lo = 0, blob_hi = 0;
     };
-    Stage stage_[2];
+    Stage stage_[prefillp::kStqStageRing];   ///< [0,2) the two-launch ring (MMQ paths); an all-STQ/EXL3 pack uses [0, stq_ring_) as the STQ routed Phase-2 ring
+    int stq_ring_ = 2;                      ///< STQ routed Phase-2 staging ring in use (all-STQ/EXL3 pack: kStqStageRing, 2 after a fallback)
     prefillp::EarlyExperts early_;
     int early_layer_ = -1;
     std::vector<std::vector<int>> recent_;   // first main-card experts of each layer in the previous chunk
