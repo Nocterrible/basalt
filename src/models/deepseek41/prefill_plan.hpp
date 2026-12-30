@@ -196,8 +196,8 @@ struct Dims {
     bool native_experts = true;       // some layer's experts run the MMQ products; false: every layer's are STQ/EXL3
 };
 
-constexpr int kStqStageRing = 4;   // STQ routed Phase-2 staging ring depth for an all-STQ/EXL3 pack (GO3 curve knee:
-                                   // ring 4, -13.5% ffn vs ring 2; ledger 4179/4189). One expert per stage slot.
+constexpr int kStqStageRing = 4;   // STQ routed Phase-2 staging ring depth for an all-STQ/EXL3 pack: the measured knee
+                                   // (deeper rings gave no further gain). One expert per stage slot.
 
 /// Device bytes that grow with the chunk: streams and scratch rows, router outputs, the expert inputs, the experts' rows
 /// with their row map, the chunk's q8 input buffer, and the attention's positions and selected rows.
@@ -601,9 +601,9 @@ inline int cpu_prefill_take(const CpuPrefillRates& r, const std::vector<CpuExper
 
 /// STQ CPU-share budget constants: the CPU pool of a layer runs beside the layer's routed GPU span (Phase 1/1b/2,
 /// measured between an event recorded at routed_stq entry and one recorded right after the Phase 2 loop, so the
-/// host join is excluded). The take is priced against a fraction of that span: 0.75 keeps the CPU thread well
-/// inside the attention+ffn window the host join has before weighted_sum must be queued (W2 steady chunk: routed
-/// span ~50 ms/layer, attention ~26 ms/layer). Default 0.020 s before any span exists; clamped [0.012, 0.050] s.
+/// host join is excluded). The take is priced against a fraction of a recent measured routed GPU span (EMA): 0.75
+/// keeps the CPU thread well inside the attention+ffn window the host join has before weighted_sum must be queued.
+/// Default 0.020 s before any span exists; clamped [0.012, 0.050] s (12-50 ms).
 inline constexpr double kStqShareBudgetFactor = 0.75;
 inline constexpr double kStqShareBudgetMinS = 0.012;
 inline constexpr double kStqShareBudgetMaxS = 0.050;
