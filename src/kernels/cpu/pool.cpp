@@ -402,16 +402,13 @@ int ExpertPool::part_row_tail(int part, int parts, int rows, int tail) {
 void ExpertPool::drain_groups(int id, uint32_t epoch) {
     const int G = n_groups_, mine = id >= 0 ? worker_group_[(size_t) id] : group_here();
     for (;;) {
+        // own group's list first, then the others': a whole-expert batch needs no active worker in every group (one
+        // worker, or a count below the group count, still drains every list), and locality holds since own claims come
+        // first. The task runs with the LIST's group g (run_group_task decodes it from g).
         int g = 0, i = -1;
-        if (whole_experts_) {
-            // whole-expert batches: a worker takes its own group's list only (the experts that group computes whole)
-            g = mine;
+        for (int k = 0; k < G && i < 0; ++k) {
+            g = (mine + k) % G;
             i = claim_from(ghead_[g].h, epoch, 0xffffu);
-        } else {
-            for (int k = 0; k < G && i < 0; ++k) {
-                g = (mine + k) % G;
-                i = claim_from(ghead_[g].h, epoch, 0xffffu);
-            }
         }
         if (i < 0) break;
         if (id >= 0) wstate_[(size_t) id].store(i, std::memory_order_relaxed);
@@ -423,7 +420,7 @@ void ExpertPool::drain_groups(int id, uint32_t epoch) {
 
 void ExpertPool::run_group_task(int g, int i, uint32_t epoch) {
     const int G = n_groups_;
-    if (whole_experts_) {
+    if (whole_batch_) {
         // whole-expert batch: group g's list holds its experts only (e = g + G * le), each cut by the mode-8 parts
         const int n = fused_n_, ng = (n + G - 1 - g) / G, pg = fused_gu_parts_, pd = fused_d_parts_;
         if (i < ng * pg) {
@@ -477,22 +474,17 @@ void ExpertPool::help_until_ready(int e, uint32_t epoch, const uint8_t* down, si
     StallClock clock;
     YieldSpin spin(kYieldEvery);
     const uint32_t gu_tasks = (uint32_t) (fused_n_ * group_gu_parts_);
-    // a whole-expert batch's down part sits in expert e's own group (e % n_groups_), and only that group's gate/up
-    // tasks may be helped with: the other group's rows belong to it
-    const bool whole = whole_experts_;
-    const int wg = whole ? e % n_groups_ : 0;
-    const uint32_t gu_tasks_wg = whole ? (uint32_t) (((fused_n_ + n_groups_ - 1 - wg) / n_groups_) * fused_gu_parts_) : 0;
+    // a whole-expert batch: group k's list is ng(k) * (fused_gu_parts_ + fused_d_parts_), its gate/up tasks first, so
+    // only claims below ng(k) * fused_gu_parts_ are gate/up tasks of group k (any group's: they are other experts)
+    const bool whole = whole_batch_;
+    const int G = n_groups_;
     bool loaded = false;
     while (fused_[(size_t) e].ready.load(std::memory_order_acquire) == 0) {
         int g = 0, i = -1;
-        if (whole) {
-            g = wg;
-            i = claim_from(ghead_[wg].h, epoch, gu_tasks_wg);
-        } else {
-            for (int k = 0; k < n_groups_ && i < 0; ++k) {
-                g = k;
-                i = claim_from(ghead_[k].h, epoch, gu_tasks);
-            }
+        for (int k = 0; k < G && i < 0; ++k) {
+            g = k;
+            const uint32_t lim = whole ? (uint32_t) (((fused_n_ + G - 1 - k) / G) * fused_gu_parts_) : gu_tasks;
+            i = claim_from(ghead_[k].h, epoch, lim);
         }
         if (i >= 0) {
             run_group_task(g, i, epoch);
@@ -813,6 +805,7 @@ bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jo
             const int pg = fused_gu_parts_, pd = fused_d_parts_;
             tasks = 0;
             for (int g = 0; g < G; ++g) tasks += ((n + G - 1 - g) / G) * (pg + pd);
+            whole_batch_ = true;
             mode_.store(9, std::memory_order_release);
             njobs_ = tasks;
             done_.store(0, std::memory_order_relaxed);
@@ -828,6 +821,7 @@ bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jo
             return true;
         }
         // each group's share of the rows in its own list, the same parts per expert in each
+        whole_batch_ = false;
         group_gu_parts_ = (std::min)((int) f.n_ff / G, (std::max)(1, (fused_gu_parts_ + G - 1) / G));
         group_d_parts_ = (std::min)((int) f.n_embd / G, (std::max)(1, (fused_d_parts_ + G - 1) / G));
         group_tail_ = (std::max)(1, fused_tail_ / G);
@@ -852,6 +846,7 @@ bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jo
         hold.release();   // finish gives the published batch's gate back
         return true;
     }
+    whole_batch_ = false;
     mode_.store(8, std::memory_order_relaxed);
     njobs_ = tasks;
     pend_epoch_ = begin_batch(tasks);

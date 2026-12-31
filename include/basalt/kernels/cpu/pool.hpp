@@ -368,6 +368,7 @@ private:
     // task list (epoch << 32 | tasks << 16 | next index); the gate/up and down parts per expert in each list
     int n_groups_ = 0;
     bool whole_experts_ = false;   ///< split_by_groups batches assign whole experts per group (set_whole_experts)
+    bool whole_batch_ = false;     ///< the published mode-9 batch is a whole-expert one (n >= n_groups_); striped otherwise
     std::vector<int> worker_group_, cpu_group_;
     struct alignas(64) GroupHead {
         std::atomic<uint64_t> h{0};

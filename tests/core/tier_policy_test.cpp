@@ -925,6 +925,14 @@ int main() {
 
     // Fixed decode CPU share override (BASALT_EXP_DECODE_CPU_SHARE F): bus share B = 1 - F, no adaptive clamp.
     {
+        // hand-computed anchors (independent of the formula the loop below mirrors):
+        CHECK(fixed_bus_count(3, 1, 0.25f) == 1);    // m=4, floor(1.0)=1, cpu=max(1,3)=3
+        CHECK(fixed_bus_count(2, 0, 0.15f) == 0);    // floor(0.3)=0, no probe floor when frozen
+        CHECK(adaptive_bus_count(2, 0, 0.15f) == 1); // adaptive keeps its one-probe floor
+        CHECK(fixed_bus_count(8, 0, 0.95f) == 8);    // m=8, nearest(7.6)=8, past kBusShareMax
+        CHECK(fixed_bus_count(4, 0, 0.95f) == 4);    // m=4, nearest(3.8)=4
+        CHECK(fixed_bus_count(3, 2, 0.5f) == 2);     // m=5, floor(2.5)=2, cpu=max(2,3)=3
+        CHECK(fixed_bus_count(0, 3, 0.9f) == 0);     // nothing pinned: bus fetches nothing
         for (const float F : {0.f, 0.25f, 0.5f, 0.75f, 1.f}) {
             const float B = 1.f - F;
             for (const int np : {0, 1, 2, 3, 4, 6, 8}) {

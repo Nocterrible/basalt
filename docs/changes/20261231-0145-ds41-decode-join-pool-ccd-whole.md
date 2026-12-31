@@ -36,6 +36,6 @@ experiments, not supported defaults; no config flag or flags.toml entry exists f
 decode CPU pool splits every expert's rows across all workers of both CCDs and learns the bus share adaptively ->
 two opt-in env knobs: whole experts whole per CCD and a frozen decode CPU/fetch share; unset unchanged.
 ## Limits
-Experimental and default off; measured only via CPU tests (pool_native_test parity, tier_policy_test policy).
-No decode speedup measured yet (config-only sweep arms follow); no hugepage RAM-tier allocator change; warming of
+Experimental and default off; to be measured via CPU tests (pool_native_test parity, tier_policy_test policy) once
+the build gap opens. No decode speedup measured yet (config-only sweep arms follow); no hugepage RAM-tier allocator change; warming of
 the grouped pool is not wired for deepseek41 (it does not call warm_expert/warm_start today).
