@@ -66,9 +66,14 @@ Prompt chunks run INT8 tensor-core products (`moe_iq` with per-32 INT8 activatio
 | Shared expert | about 1e-3 per layer |
 | Attention projections | about 2e-3 relative RMS per layer |
 | Compressed rows | the same packed rows as decode (bitwise on random inputs); selected ids identical |
-| Sparse attention | fp16 tensor cores over the decoded rows (exact in fp16), 2.1e-4 relative RMS against fp32; bitwise independent of token count |
+| Sparse attention | fp16-input tensor-core MMA with fp32 accumulation over the decoded rows (exact in fp16; accumulation order differs from decode), 2.28e-4 relative RMS worst case against a double-precision reference; bitwise independent of token count; next compressed key tile prefetched, score tiles padded to a stride of 33, one shared sincos per RoPE pair-step |
 | Router logits | `f32_rows_dot` tiled FP32 kernel for chunks >= 256 tokens (1.6e-5 max abs vs double ref; 10-chunk KLD 0.25891 vs 0.26042, PPL 1.8583 vs 1.8688); 3.5e-4 relative RMS against llama.cpp's batched path |
 | Dense EXL3 attention and shared-expert projections | dequantized to Q8 planes (`dense_mul1_to_q8`) then `prefill::q8` INT8 gemm, instead of decode's float mul1 tensor-core product; the segmented q8 `dense_out` over the eight slices is bitwise the same as eight separate slice calls |
+
+Prompt sparse attention was measured on a steady 16,384-token chunk pass, same-window control and candidate builds: the
+sparse-attention bracket over layers 0..19 fell from 179.35 to 165.32 ms per chunk (-7.82%, lower in all 20 layers) and
+the attention sum from 499.10 to 484.29 ms (-2.97%). The parity microbench (`T=1`, 512 selected compressed rows,
+128-row window) fell from 51.2 to 47.2 us (-7.8%).
 
 With a second card, each layer's experts split between the cards, both on MMQ. An expert gives the same bits on either card for
 the same launch, but MMQ's stream-k split depends on how many experts share a launch, so moving experts between launches moves the
