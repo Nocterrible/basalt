@@ -25,13 +25,14 @@ Doc: domain / models/deepseek41.md - decode CPU expert pool and CPU/fetch split 
   no flags.toml):
   - WHOLE-EXPERT L3-domain (CCD) dispatch is ON by default. The CPU expert pool pins workers to the host's L3
     domains and dispatches WHOLE experts per domain in start/finish decode batches of at least as many experts as
-    domains; where it cannot apply (fewer than 2 L3 domains, fewer than 2 workers, pinning fails) it logs one INFO
-    line naming the reason and runs the striped pool; a batch with fewer experts than domains keeps the striped
-    mode-8 path. Env `BASALT_EXP_POOL_CCD_WHOLE` is a force-switch: 0/off/false/no = off, 1/true/yes/on = on,
-    unset = on, anything else warns once and stays on.
+    domains; where it cannot apply, fewer than 2 L3 domains or a pinning failure logs one INFO line naming the
+    reason, and fewer than 2 pool workers silently runs the striped pool; a batch with fewer experts than domains
+    keeps the striped mode-8 path. Env `BASALT_EXP_POOL_CCD_WHOLE` is a force-switch: 0/off/false/no = off,
+    1/true/yes/on = on, unset = on, anything else warns (one line per tier_spec call) and stays on.
   - The decode CPU share of the pinned-miss split is FIXED at 0.50 by default (bus share 0.50), bypassing the
     adaptive share learning and its [0.15, 0.95] clamp. Env `BASALT_EXP_DECODE_CPU_SHARE`: unset = 0.50; "adaptive"
-    or "auto" = the old learned share (-1); a number = clamped to [0,1]; anything else warns once and stays 0.50.
+    or "auto" = the old learned share (-1); a number = clamped to [0,1]; anything else warns (one line per
+    tier_spec call) and stays 0.50.
 - Engaged state logs one INFO line each (pool: `whole-expert L3 dispatch ON, <G> groups, workers <w0+w1…>`; tier:
   `decode CPU share fixed at 0.50 (bus share 0.50)`).
 ## Doc impact
@@ -52,8 +53,8 @@ homes 185/199/0; exe ctl v0.12.0 (a9f18f6f82) vs cand v0.12.0 (46b0906e0b))
 - These are measurements on this box of the candidate exe with the env knobs; the default-ON + 0.50 default is a
   landing decision and was not itself re-measured as a default build.
 ## Limits
-Default-ON applies to DeepSeek41 only and engages only on hosts with >=2 L3 domains and >=2 workers (else striped
-pool, INFO line). CPU parity tests (pool_native_test whole-expert parity, tier_policy_test fixed-share policy) ran
+Default-ON applies to DeepSeek41 only and engages only on hosts with >=2 L3 domains and >=2 workers: fewer than 2
+L3 domains or a pinning failure logs one INFO line; fewer than 2 pool workers silently runs the striped pool. CPU parity tests (pool_native_test whole-expert parity, tier_policy_test fixed-share policy) ran
 green on the pre-default code at 78408b8db; the default/flag parsing itself was not rebuilt (QA stage 1 diff read
 per ruling 4183). 2 MB hugepages not attempted - the RAM tier is CUDA host-NUMA VMM, a separate allocator change;
 warming of the grouped pool is not wired for deepseek41 (it does not call warm_expert/warm_start today).

@@ -296,7 +296,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     // path), and the decode CPU share fixed at the sweep optimum kDsDecodeCpuShareDefault (bus share 0.50). The
     // ExpertTierSpec defaults stay off / adaptive (-1) so every other model is unchanged.
     // BASALT_EXP_POOL_CCD_WHOLE is a force-switch: off = 0/off/false/no; on = 1/true/yes/on; unset = on; anything
-    // else warns once and keeps the default (on).
+    // else warns (one line per tier_spec call) and keeps the default (on).
     s.pool_whole_experts = true;
     if (const char* v = std::getenv("BASALT_EXP_POOL_CCD_WHOLE"); v && *v) {
         std::string low(v);
@@ -310,7 +310,8 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
                               "L3 dispatch stays on", v);
     }
     // BASALT_EXP_DECODE_CPU_SHARE: unset -> the fixed sweep optimum; "adaptive"/"auto" -> the old adaptive share
-    // (-1); a number in [0,1] -> the clamped fixed share; anything else warns once and keeps the default.
+    // (-1); a number in [0,1] -> the clamped fixed share; anything else warns (one line per tier_spec call) and
+    // keeps the default.
     s.decode_cpu_share = kDsDecodeCpuShareDefault;
     if (const char* v = std::getenv("BASALT_EXP_DECODE_CPU_SHARE"); v && *v) {
         std::string low(v);
