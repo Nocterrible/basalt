@@ -311,7 +311,9 @@ void test_stq_peer_prefill(dstest::Verdict& v) {
     {
         size_t free_b = 0, tot_b = 0;
         check(cudaSetDevice(1), "set device 1");
-        check(cudaMemGetInfo(&free_b, &tot_b), "peer mem info");
+        // the peer reading open() plans in: on WDDM core::gpu_mem_info is min(cudaMemGetInfo, NVML card free,
+        // total), while raw cudaMemGetInfo reports a per-process budget blind to a co-tenant card's allocations
+        check(basalt::core::gpu_mem_info(&free_b, &tot_b), "peer mem info");
         check(cudaSetDevice(0), "set device 0");
         StqPeerPrefill sp2;
         StqPeerPrefill::Dims d2 = dims;
@@ -320,21 +322,18 @@ void test_stq_peer_prefill(dstest::Verdict& v) {
         v.expect(!sp2.open(d2, e2), "open refuses when the peer reserve exceeds free VRAM");
         v.expect(!sp2.is_open(), "refused open leaves the instance closed");
         sp2.close();   // a clean no-op on a refused open
-        std::string e3;
-        d2.peer_reserve_bytes = 0;
-        d2.enable_reduce = false;
-        v.expect(sp2.open(d2, e3), "the refused instance opens cleanly afterwards");
-        v.expect(!sp2.has_reduce(), "enable_reduce=false skips peer reduction buffer");
-        sp2.close();
-
         // Tight peer VRAM between FP16-x and FP32-x footprints: declines without allow_fp16_x, opens in fp16_x_only
         // mode with allow_fp16_x, rejects null x_f16, and matches the single-card reference.
-        prefillp::StqPeerDims pd{H, FF, T2, total_rows, max_blob,
+        // The reserve midpoint leaves a tolerance of (fp32 - fp16)/2 = (max_tokens*H*2 + scratch + 64)/2; a 16x
+        // max_tokens widens that band to 8.5 MiB against a co-tenant shifting the peer's free VRAM between the
+        // reading above and open()'s own reading (run() still uses T2 tokens; n_tokens <= max_tokens holds).
+        prefillp::StqPeerDims pd{H, FF, T2 * 16, total_rows, max_blob,
                                  kg::exl3_expert_scratch_bytes(prefillp::kStqPeerFusedRows, H, FF), 64};
         const uint64_t fp32 = prefillp::stq_peer_footprint(pd, prefillp::kStqPeerMinChunkRows, false, false);
         const uint64_t fp16 = prefillp::stq_peer_footprint(pd, prefillp::kStqPeerMinChunkRows, false, true);
         if (free_b > fp32 + prefillp::kStqPeerSlackBytes) {
             StqPeerPrefill::Dims dt = dims;
+            dt.max_tokens = T2 * 16;
             dt.enable_reduce = false;
             dt.peer_reserve_bytes = (uint64_t) free_b - (fp16 + prefillp::kStqPeerSlackBytes + (fp32 - fp16) / 2);
             dt.allow_fp16_x = false;
@@ -362,6 +361,13 @@ void test_stq_peer_prefill(dstest::Verdict& v) {
                 sp2.close();
             }
         }
+
+        std::string e3;
+        d2.peer_reserve_bytes = 0;
+        d2.enable_reduce = false;
+        v.expect(sp2.open(d2, e3), "the refused instance opens cleanly afterwards");
+        v.expect(!sp2.has_reduce(), "enable_reduce=false skips peer reduction buffer");
+        sp2.close();
     }
 
     for (PE& pe : pes) {

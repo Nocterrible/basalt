@@ -4,6 +4,7 @@
 // (dequantized weights times the tail, the unrounded activation) and against the decode path's grouped kernel on the
 // same blobs; one expert of the launch takes no rows. Without tails swiglu_split_clamped is the plain clamped SwiGLU
 // (checked against a CPU float reference). Prints microbench lines.
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
