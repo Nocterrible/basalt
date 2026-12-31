@@ -19,7 +19,6 @@
 #include "models/deepseek41/engram_rows.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/dense_ops.hpp"
-#include "basalt/kernels/engram_kernels.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
@@ -381,7 +380,8 @@ private:
     void finish_reads(EngramReads& r) { prefill_detail::drain_engram_reads(m_, r); }
 
     // Fills `card`'s rows_all with one Engram layer's rows ahead of that layer, on the card's staging stream, so the
-    // H2D and the dequant land under the layers that run before it. A raw format the card expands (`iq_dequant_f32`)
+    // H2D and the dequant land under the layers that run before it. A raw format the card expands (`iq_dequant_f32` or
+    // `engram_dequant_mxfp8_f32` for MXFP8)
     // crosses as its own bytes and is dequantized there; any other expands on the CPU into two pinned pieces, a piece's
     // slot refilled only once its own copy is done. The layer's stream waits on stage_ready where it reads the rows;
     // the work waits on stage_free, the previous user of rows_all. Runs on the StageWorker thread (or the caller for
@@ -399,16 +399,20 @@ private:
         t.io += ms_since(io0, std::chrono::steady_clock::now());
         const size_t raw_bytes = nr * en.row_bytes;
         DS_CUDA_TO(err, cudaStreamWaitEvent(cd.stage_st, cd.stage_free, 0));
-        const bool iq_gpu = nr > 0 && en.row_values == 256 && en.row_bytes == kernels::iq_row_bytes(en.type, 256) &&
-                            kernels::embed_type_supported(en.type) && raw_bytes <= cd.stage_raw_bytes;
-        const bool mx_gpu = nr > 0 && en.row_values == 256 && en.row_bytes == 264 && raw_bytes <= cd.stage_raw_bytes &&
-                            kernels::engram_mxfp8_supported(en.type);
-        if (iq_gpu || mx_gpu) {
-            DS_CUDA_TO(err, cudaMemcpyAsync(cd.stage_raw, raw(cur, k), raw_bytes, cudaMemcpyHostToDevice, cd.stage_st));
-            if (mx_gpu) kernels::engram_mxfp8_dequant_f32(cd.stage_raw, (int64_t) nr, cd.rows_all, cd.stage_st);
-            else kernels::iq_dequant_f32(en.type, cd.stage_raw, (int64_t) nr * 256, cd.rows_all, cd.stage_st);
-            DS_CUDA_TO(err, cudaEventRecord(cd.stage_ready, cd.stage_st));
-            return true;
+        if (nr > 0 && en.row_values == 256 && raw_bytes <= cd.stage_raw_bytes) {
+            if (en.type == kEngramMxfp8 && en.row_bytes == engram_row_bytes(kEngramMxfp8, 256)) {
+                DS_CUDA_TO(err, cudaMemcpyAsync(cd.stage_raw, raw(cur, k), raw_bytes, cudaMemcpyHostToDevice, cd.stage_st));
+                engram_dequant_mxfp8_f32(cd.stage_raw, (int64_t) nr * 256, cd.rows_all, cd.stage_st);
+                DS_CUDA_TO(err, cudaGetLastError());
+                DS_CUDA_TO(err, cudaEventRecord(cd.stage_ready, cd.stage_st));
+                return true;
+            }
+            if (en.row_bytes == kernels::iq_row_bytes(en.type, 256) && kernels::embed_type_supported(en.type)) {
+                DS_CUDA_TO(err, cudaMemcpyAsync(cd.stage_raw, raw(cur, k), raw_bytes, cudaMemcpyHostToDevice, cd.stage_st));
+                kernels::iq_dequant_f32(en.type, cd.stage_raw, (int64_t) nr * 256, cd.rows_all, cd.stage_st);
+                DS_CUDA_TO(err, cudaEventRecord(cd.stage_ready, cd.stage_st));
+                return true;
+            }
         }
         for (size_t p0 = 0, q = 0; p0 < nr; p0 += piece, ++q) {
             const size_t np = std::min(piece, nr - p0);

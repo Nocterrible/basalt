@@ -1,8 +1,8 @@
-// tests/kernels/engram_mxfp8_parity.cpp - the device MXFP8 (ggml type 43) Engram row expander against the artifact's
+// The device MXFP8 (ggml type 43) Engram row expander against the artifact's
 // CPU dequantizer (engram_row_f32(43, 256, ...)), bitwise: random rows (fixed seed) plus rows of hand-built edge
 // scales (E8M0 0, 1, 126, 127, 128, 254, 255) and edge E4M3 codes (0x00, 0x01, 0x07, 0x08, 0x38, 0x7E, 0x7F, 0x80, 0x81,
 // 0xC0, 0xFF), and a row sweeping every byte code. GPU, synthetic, no model.
-#include "basalt/kernels/engram_kernels.hpp"
+#include "basalt/models/deepseek41/kernels.hpp"
 #include "models/deepseek41/engram_rows.hpp"
 
 #include <cuda_runtime.h>
@@ -23,16 +23,10 @@ int main() {
         std::printf("engram_mxfp8_parity: cudaSetDevice failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         return 1;
     }
-    const bool sup43 = basalt::kernels::engram_mxfp8_supported(43);
-    const bool sup20 = basalt::kernels::engram_mxfp8_supported(20);
-    if (!sup43 || sup20) {
-        std::printf("engram_mxfp8_parity: engram_mxfp8_supported(43)=%d (want 1), (20)=%d (want 0)\n", (int) sup43,
-                    (int) sup20);
-        return 1;
-    }
-
     constexpr int kRowValues = 256, kBlockValues = 32, kBlockBytes = 33, kRowBytes = 264;
     constexpr int kBlocksPerRow = kRowValues / kBlockValues;
+    using namespace basalt::models::deepseek41;
+    if (engram_row_bytes(kEngramMxfp8, kRowValues) != kRowBytes) return 1;
 
     std::vector<std::vector<uint8_t>> rows;
     // random rows (fixed seed)
@@ -104,7 +98,7 @@ int main() {
         std::printf("engram_mxfp8_parity: cudaStreamCreate failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         return 1;
     }
-    basalt::kernels::engram_mxfp8_dequant_f32(d_raw, n_rows, d_out, stream);
+    engram_dequant_mxfp8_f32(d_raw, n_rows * kRowValues, d_out, stream);
     const cudaError_t err = cudaStreamSynchronize(stream);
     if (err != cudaSuccess) {
         std::printf("engram_mxfp8_parity: kernel failed: %s\n", cudaGetErrorString(err));
@@ -119,7 +113,7 @@ int main() {
     int64_t values = 0, bit_mismatch = 0, value_mismatch = 0;
     std::vector<float> ref(kRowValues);
     for (int64_t r = 0; r < n_rows; ++r) {
-        basalt::models::deepseek41::engram_row_f32(43, kRowValues, raw.data() + (size_t) r * kRowBytes, ref.data());
+        engram_row_f32(kEngramMxfp8, kRowValues, raw.data() + (size_t) r * kRowBytes, ref.data());
         for (int v = 0; v < kRowValues; ++v) {
             const float g = got[(size_t) r * kRowValues + v];
             const float e = ref[(size_t) v];
