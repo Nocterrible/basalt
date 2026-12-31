@@ -158,6 +158,13 @@ void indexer_select(const IndexerArgs& a, const float* qr, const float* x, const
 /// selection from qr and iw.
 void indexer_weights(const IndexerArgs& a, const float* x, int n_tokens, void* workspace, void* stream);
 void indexer_rank(const IndexerArgs& a, const float* qr, const int32_t* pos, int n_tokens, void* workspace, void* stream);
+/// Ragged multi-segment indexer over n_rows rows of qr/x: row r belongs to segment row_seg[r] (a HOST array of n_rows
+/// bytes), whose index keys are seg_ik[row_seg[r]] (a HOST array of device pointers). row_pos[r] is the row's absolute
+/// position (device). Outputs are the base (row-0) pointers in `a` (cand_ids [n_rows][kMaxCandBlocks], cand_n [n_rows],
+/// out_ids [n_rows][kTopK], out_n [n_rows]). Bitwise identical to indexer_select() called once per segment with each
+/// segment's rows. CacheFormat::Fp8 only (throws invalid otherwise). Workspace: indexer_workspace_bytes(max_comp).
+void indexer_batch(const IndexerArgs& a, int n_rows, const uint8_t* const* seg_ik, const uint8_t* row_seg,
+                   const int32_t* row_pos, const float* qr, const float* x, void* workspace, void* stream);
 
 /// The K highest finite scores of one token (ties to the lower row), row ids ascending, `out` padded with -1 to out_ld.
 /// `n` rows are the buffer's capacity and pos[0] says how many are visible, as for the indexer. With `workspace`

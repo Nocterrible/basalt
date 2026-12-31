@@ -9,7 +9,6 @@ Session::~Session() {
         set_card(c);
         if (drafter_ && c == drafter_card_ && stream_) drafter_->after_staging(stream_);
         if (stream_) cudaStreamSynchronize(stream_);
-        if (mix_st_) cudaStreamSynchronize(mix_st_);
         if (eng_st_) cudaStreamSynchronize(eng_st_);
         if (row_st_) cudaStreamSynchronize(row_st_);
     }
@@ -55,9 +54,6 @@ void Session::free_card(int c) {
     for (cudaGraphExec_t e : batch_post_g_)
         if (e) cudaGraphExecDestroy(e);
     batch_post_g_.clear();
-    for (cudaEvent_t e : mix_ev_)
-        if (e) cudaEventDestroy(e);
-    if (mix_st_) cudaStreamDestroy(mix_st_);
     for (cudaEvent_t& e : eng_ev_)
         if (e) cudaEventDestroy(e);
     eng_ev_.clear();
@@ -157,20 +153,15 @@ bool Session::init(std::string& err) {
 
 // One card's streams, events, decode rows, Engram pieces, graphs and layer state, on that card's device.
 bool Session::init_card(int card, std::string& err) {
-    // the layer's chain runs ahead of the mixes branch, one step below the attention's branches, which hold the chain
-    // up on the compressor's layers (graph nodes keep their stream's priority)
+    // the layer's chain runs ahead of the remaining branches (row_st_ and eng_st_, plus the attention branch), one
+    // step below the attention's branches, which hold the chain up on the compressor's layers (graph nodes keep
+    // their stream's priority)
     int least = 0, greatest = 0;
     if (cudaDeviceGetStreamPriorityRange(&least, &greatest) != cudaSuccess ||
-        cudaStreamCreateWithPriority(&stream_, cudaStreamDefault, greatest < least ? greatest + 1 : greatest) != cudaSuccess ||
-        cudaStreamCreateWithPriority(&mix_st_, cudaStreamNonBlocking, least) != cudaSuccess) {
+        cudaStreamCreateWithPriority(&stream_, cudaStreamDefault, greatest < least ? greatest + 1 : greatest) != cudaSuccess) {
         err = "cannot create a CUDA stream";
         return false;
     }
-    for (cudaEvent_t& e : mix_ev_)
-        if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
-            err = "cannot create a CUDA event";
-            return false;
-        }
     const size_t n = (size_t) g_.n_embd;
     const size_t adapted = m_.adapters() ? 2 : 1;
     head_g_.assign(adapted * g_.n_layers * 2 * kMaxWindow * 2, nullptr);   // [adapted][lossy][T - 1][layer][with previous tail]
@@ -318,9 +309,8 @@ void Session::set_card(int to) {
         std::swap(f##_, k.f); \
         std::swap(f##_, g.f); \
     } while (0)
-    CARRY(stream); CARRY(mix_st); CARRY(row_st); CARRY(eng_st);
+    CARRY(stream); CARRY(row_st); CARRY(eng_st);
     CARRY(eng_go); CARRY(feat_ev); CARRY(feat_xfer_ev);
-    for (int q = 0; q < 4; ++q) { std::swap(mix_ev_[q], k.mix_ev[q]); std::swap(mix_ev_[q], g.mix_ev[q]); }
     for (int q = 0; q < 2; ++q) { std::swap(row_ev_[q], k.row_ev[q]); std::swap(row_ev_[q], g.row_ev[q]); }
     for (int q = 0; q < 2; ++q) { std::swap(coef_f_[q], k.coef_f[q]); std::swap(coef_f_[q], g.coef_f[q]); }
     CARRY(x); CARRY(x2); CARRY(cur); CARRY(normed); CARRY(attn_out); CARRY(moe_out); CARRY(sh_out);

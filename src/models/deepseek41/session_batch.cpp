@@ -289,7 +289,6 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
         }
         const float* pre_prev = il > 0 ? coef_f_[(il - 1) & 1] : nullptr;
         float* coef_f = coef_f_[il & 1];
-        DS_CUDA(cudaEventRecord(mix_ev_[0], stream_));
         if (pre_prev) {
             hc_pre_rms_norm(x_, pre_prev, kHcCoef, wf(il, "attn_norm.weight"), R, (int) n, g_.rms_eps,
                             nullptr, normed_, st);
@@ -298,11 +297,9 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
                 for (int t = 0; t < R; ++t) copy_rows(x_ + (size_t) t * kHcMult * n, cur_ + (size_t) t * n, (int) n, st);
             rms_norm(cur_, wf(il, "attn_norm.weight"), R, (int) n, g_.rms_eps, normed_, st);
         }
-        DS_CUDA(cudaStreamWaitEvent(mix_st_, mix_ev_[0], 0));
-        if (!pre_prev && !need_x0()) broadcast_streams(cur_, x_, R, (int) n, mix_st_);
+        if (!pre_prev && !need_x0()) broadcast_streams(cur_, x_, R, (int) n, stream_);
         hc_mixes(x_, wf(il, "hc_attn_fn.weight"), wf(il, "hc_attn_scale.weight"), wf(il, "hc_attn_base.weight"), R, hca, hc_ws_,
-                 coef_a_, mix_st_);
-        DS_CUDA(cudaEventRecord(mix_ev_[1], mix_st_));
+                 coef_a_, stream_);
         if (!wpos[card]) {   // the rows' positions on this card, once a window
             int32_t p[kMaxRows], ad[kMaxRows];
             for (int i = 0; i < v.n; ++i)
@@ -320,14 +317,10 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
             }
             if (!op_[card]->attention_rows(il, v.n, segs, r0, nr, R, wpos[card], normed_, attn_out_, st, err_)) return false;
         }
-        DS_CUDA(cudaStreamWaitEvent(stream_, mix_ev_[1], 0));
         const auto post_attn = [&]() -> bool {
             hc_post(attn_out_, x_, coef_a_, kHcCoef, R, (int) n, x2_, st);
-            DS_CUDA(cudaEventRecord(mix_ev_[2], stream_));
-            DS_CUDA(cudaStreamWaitEvent(mix_st_, mix_ev_[2], 0));
             hc_mixes(x2_, wf(il, "hc_ffn_fn.weight"), wf(il, "hc_ffn_scale.weight"), wf(il, "hc_ffn_base.weight"), R, hca, hc_ws_, coef_f,
-                     mix_st_);
-            DS_CUDA(cudaEventRecord(mix_ev_[3], mix_st_));
+                     stream_);
             hc_pre_rms_norm(x2_, coef_a_, kHcCoef, wf(il, "ffn_norm.weight"), R, (int) n, g_.rms_eps,
                                 nullptr, normed_, st);
             DS_CUDA(cudaEventRecord(row_ev_[0], stream_));
@@ -345,7 +338,6 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
             DS_CUDA(cudaStreamWaitEvent(stream_, row_ev_[1], 0));
             ops_->stage_ids(R, ids_, st);
             if (!ops_->shared_expert_window(il, R, normed_, sh_out_, st, err_)) return false;
-            DS_CUDA(cudaStreamWaitEvent(stream_, mix_ev_[3], 0));
             return true;
         };
         const bool post_graph = !split_ && !lossy_ && m_.adapters() == nullptr && dump_dir_.empty() && card == 0 &&

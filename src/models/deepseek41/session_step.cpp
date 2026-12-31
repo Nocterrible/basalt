@@ -138,10 +138,10 @@ bool Session::enqueue_head(int il, int64_t pos, int32_t token, void* st, bool wi
         ra.prior = lossy_->route_prior();
     }
 
-    // each sublayer's mixes run beside its collapse: only its expansion reads them (captured after the collapse, so a
-    // graph launch starts the collapse's branch first)
+    // each sublayer's mixes run in stream order on the main stream: the attention mix completes before attention_rows
+    // is enqueued and before hc_post reads coef_a_; the ffn mix completes before ffn_norm and before the next
+    // layer's hc_post reads coef_f, on the same stream including graph capture
     const kernels::PdlScope pdl_layer(true, true);
-    DS_CUDA(cudaEventRecord(mix_ev_[0], stream_));
     if (pre_prev) {
         hc_pre_rms_norm(x_, pre_prev, kHcCoef, wf(il, "attn_norm.weight"), T, (int) n, g_.rms_eps,
                         dump_dir_.empty() ? nullptr : cur_, normed_, st);
@@ -153,30 +153,24 @@ bool Session::enqueue_head(int il, int64_t pos, int32_t token, void* st, bool wi
     }
     {
         const kernels::PdlScope pdl_off(false);
-        DS_CUDA(cudaStreamWaitEvent(mix_st_, mix_ev_[0], 0));
-        if (!pre_prev && !need_x0()) broadcast_streams(cur_, x_, T, (int) n, mix_st_);
+        if (!pre_prev && !need_x0()) broadcast_streams(cur_, x_, T, (int) n, st);
         hc_mixes(x_, wf(il, "hc_attn_fn.weight"), wf(il, "hc_attn_scale.weight"), wf(il, "hc_attn_base.weight"), T,
-                 hca, hc_ws_, coef_a_, mix_st_);
-        DS_CUDA(cudaEventRecord(mix_ev_[1], mix_st_));
+                 hca, hc_ws_, coef_a_, st);
     }
     dump("hc_attn_pre", il, pos, cur_, n * sizeof(float));
     if (T == 1 ? !ops_->attention(il, pos, token, normed_, attn_out_, st, err_)
                : !ops_->attention_window(il, T, normed_, attn_out_, st, err_))
         return false;
     dump("attn_out", il, pos, attn_out_, n * sizeof(float));
-    DS_CUDA(cudaStreamWaitEvent(stream_, mix_ev_[1], 0));
     hc_post(attn_out_, x_, coef_a_, kHcCoef, T, (int) n, x2_, st);
     dump("hc_attn_post", il, pos, x2_, 4 * n * sizeof(float));
 
-    // FFN sublayer (the collapse uses the attention sublayer's pre-mix: single-pass mHC); its mixes are read by the
-    // next layer, so they join at the end of the head
+    // FFN sublayer (the collapse uses the attention sublayer's pre-mix: single-pass mHC); its mixes run in stream
+    // order before ffn_norm, and coef_f is read by the next layer's hc_post on the same stream
     {
         const kernels::PdlScope pdl_off(false);
-        DS_CUDA(cudaEventRecord(mix_ev_[2], stream_));
-        DS_CUDA(cudaStreamWaitEvent(mix_st_, mix_ev_[2], 0));
         hc_mixes(x2_, wf(il, "hc_ffn_fn.weight"), wf(il, "hc_ffn_scale.weight"), wf(il, "hc_ffn_base.weight"), T,
-                 hca, hc_ws_, coef_f, mix_st_);
-        DS_CUDA(cudaEventRecord(mix_ev_[3], mix_st_));
+                 hca, hc_ws_, coef_f, st);
     }
     hc_pre_rms_norm(x2_, coef_a_, kHcCoef, wf(il, "ffn_norm.weight"), T, (int) n, g_.rms_eps,
                     dump_dir_.empty() ? nullptr : cur_, normed_, st);
@@ -204,7 +198,6 @@ bool Session::enqueue_head(int il, int64_t pos, int32_t token, void* st, bool wi
                                : ops_->shared_expert_window(il, T, normed_, sh_out_, st, err_);
         if (!ok) return false;
     }
-    DS_CUDA(cudaStreamWaitEvent(stream_, mix_ev_[3], 0));
     return true;
 }
 
@@ -263,7 +256,6 @@ bool Session::step(const int32_t* tokens, int T, int64_t pos, bool want_out, int
             ToCard there(*this, c);
             if (op_[(size_t) c]) op_[(size_t) c]->end_window();
             (void) cudaStreamSynchronize(stream_);
-            (void) cudaStreamSynchronize(mix_st_);
             (void) cudaStreamSynchronize(eng_st_);
             (void) cudaStreamSynchronize(row_st_);
         }

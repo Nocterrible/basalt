@@ -376,6 +376,7 @@ private:
     int64_t staged_pos_ = -1;
     std::shared_ptr<core::ExpertTier> tier_;
     static constexpr int kMaxK = 8;                 // routed experts of a token
+    static constexpr int kMqaBatchTile = 32;   // sparse_mqa_batch tile rows: a batch window up to 32 rows in one launch
     float *sh_g_ = nullptr, *sh_u_ = nullptr, *sh_h_ = nullptr;
     void *sh_q1_ = nullptr, *sh_q2_ = nullptr;
     void* exl3_ = nullptr;              // the card's dense EXL3 (mul1) gemm scratch (CardScratch::exl3)

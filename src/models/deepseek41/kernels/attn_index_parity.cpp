@@ -520,6 +520,65 @@ void test_indexer(Verdict& v) {
     }
 }
 
+// Ragged multi-segment indexer_batch against per-segment indexer_select, bit for bit, in all three modes (Fp8).
+// Row counts {3, 6, 2}: tile 0 holds seg0 + the first 5 rows of seg1, tile 1 seg1's last row + seg2, so a segment
+// crosses the 8-row tile boundary. Different index keys and positions per segment.
+void test_indexer_batch(Verdict& v) {
+    constexpr int kSegs = 3, R = 11;
+    const int nr[kSegs] = {3, 6, 2}, row0[kSegs] = {0, 3, 9};
+    const int ratio = 1, n_comp = 3000, bs = 8, cand_blocks = 300;
+    const auto freq = make_table(true);
+    const auto wq = rand_bf16((size_t) kIdxHeads * kIdxDim * 1280, 61, 0.03f), wp = rand_bf16((size_t) kIdxHeads * D, 62, 0.03f);
+    const auto fqr = randn((size_t) R * 1280, 63, 1.f), fx = randn((size_t) R * D, 64, 1.f);
+    std::vector<int32_t> qpos = {120, 121, 122, 1495, 1496, 1497, 1498, 1499, 1500, 2997, 2998};
+    Dev<uint16_t> dwq(wq), dwp(wp);
+    Dev<float> dqr(fqr), dx(fx), dfreq(freq);
+    Dev<int32_t> dpos(qpos);
+    std::deque<Dev<uint8_t>> dik;
+    const uint8_t* seg_ik[kSegs];
+    uint8_t row_seg[R];
+    for (int i = 0; i < kSegs; ++i) {
+        dik.emplace_back(key_rows(n_comp, 65 + i));   // different index keys per segment
+        seg_ik[i] = dik.back().p;
+        for (int t = 0; t < nr[i]; ++t) row_seg[row0[i] + t] = (uint8_t) i;
+    }
+    Dev<char> ws(indexer_workspace_bytes(n_comp));
+    const size_t out_sz = (size_t) R * kTopK, cand_sz = (size_t) R * kMaxCandBlocks;
+    Dev<int32_t> ids_b(out_sz), n_b(R), cand_b(cand_sz), cn_b(R);
+    Dev<int32_t> ids_r(out_sz), n_r(R), cand_r(cand_sz), cn_r(R);
+    const IndexMode modes[3] = {IndexMode::Full, IndexMode::Level1, IndexMode::Level2};
+    const char* names[3] = {"Full", "Level1", "Level2"};
+    for (int m = 0; m < 3; ++m) {
+        IndexerArgs a;
+        a.mode = modes[m];
+        a.ratio = ratio; a.n_comp = n_comp; a.block_size = bs; a.cand_blocks = cand_blocks;
+        a.w_q = dwq.p; a.w_proj = dwp.p; a.rope_freq = dfreq.p; a.format = CacheFormat::Fp8;
+        // Level2 reads the candidates its own engine's Level1 run left in cand_b / cand_r
+        a.comp_ik = nullptr; a.cand_ids = cand_b.p; a.cand_n = cn_b.p; a.out_ids = ids_b.p; a.out_n = n_b.p;
+        indexer_batch(a, R, seg_ik, row_seg, dpos.p, dqr.p, dx.p, ws.p, nullptr);
+        for (int i = 0; i < kSegs; ++i) {
+            IndexerArgs b = a;
+            b.comp_ik = dik[i].p;
+            b.cand_ids = cand_r.p + (size_t) row0[i] * kMaxCandBlocks; b.cand_n = cn_r.p + row0[i];
+            b.out_ids = ids_r.p + (size_t) row0[i] * kTopK; b.out_n = n_r.p + row0[i];
+            indexer_select(b, dqr.p + (size_t) row0[i] * 1280, dx.p + (size_t) row0[i] * D, dpos.p + row0[i], nr[i], ws.p, nullptr);
+        }
+        check(cudaDeviceSynchronize(), "indexer_batch");
+        const auto ib = ids_b.down(), nb = n_b.down(), ir = ids_r.down(), nrb = n_r.down();
+        const bool ids_ok = ib == ir && nb == nrb;
+        if (!ids_ok) std::printf("  indexer_batch mode %s differs: ids %d, out_n %d\n", names[m], (int) (ib == ir), (int) (nb == nrb));
+        v.expect(ids_ok, "indexer_batch out_ids/out_n bitwise equal to per-segment indexer_select");
+        if (m == 1) {
+            const auto cb = cand_b.down(), cnb = cn_b.down(), cr = cand_r.down(), cnr = cn_r.down();
+            v.expect(cb == cr && cnb == cnr, "indexer_batch cand_ids/cand_n bitwise equal to per-segment indexer_select");
+            // not vacuous: the segments' positions and key buffers differ, so their results differ
+            v.expect(nb[0] != nb[row0[1]] || ib[0] != ib[(size_t) row0[1] * kTopK], "ragged segments give different results");
+            v.expect(cnr[0] != cnr[row0[1]] || cr[(size_t) row0[1] * kMaxCandBlocks] != cr[0], "segment candidate lists differ");
+        }
+        std::printf("[fp8] indexer_batch %s (%d segs, R=%d): %s\n", names[m], kSegs, R, ids_ok ? "bitwise" : "DIFF");
+    }
+}
+
 // The many-block top-k against the one-block kernel, bit for bit: random scores, ties across the cut, rows that are not
 // valid, fewer rows than K, and a capacity above the visible rows.
 void test_top_rows(Verdict& v) {
@@ -719,6 +778,7 @@ int main(int argc, char** argv) {
         test_kv_window_batch(v);
         test_compress(v);
         test_indexer(v);
+        if (packed()) test_indexer_batch(v);
     }
     test_frozen(v);
     g_fmt = CacheFormat::Fp8;
