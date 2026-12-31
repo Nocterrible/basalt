@@ -21,7 +21,8 @@ Doc: FEATURES / ds41 decode batch head
   workspace is sized `sparse_mqa_workspace_floats(kMqaBatchTile, kTopK) + 64`
   (ops_kernels.cpp); the batch path calls
   `sparse_mqa_batch(ba, kMqaBatchTile, mws_, stream)` (ops_kernels_attn.cpp), so
-  an R~21-30 row batch window runs 1-2 tiles instead of 3-4. The single-segment
+  an R~21-30 row batch window runs 1 tile (ceil(R/32); 2 only above 32 rows)
+  instead of ceil(R/8) = 3-4. The single-segment
   `sparse_mqa` call and dspark's own mws are untouched.
 - A2: `hc_mixes(attn)` and `hc_mixes(ffn)` now run in stream order on the main
   stream; the `mix_st_` stream and `mix_ev_[0..3]` fork/join are deleted across
@@ -43,7 +44,10 @@ sparse_mqa tiles at 32 rows with hc_mixes serialized on the main stream.
 ## Limits
 
 Deployment config: 90 GiB EXL3 pack, `--kv fp8`. The ws_cap=32 parity leg in
-`attn_mqa_parity.cpp` covers only the Fp8/Fp4 tensor-core batch kernels:
-`mqa_partial_batch_kernel<RowF16,RowF16>` (`--kv fp16`) is tiled at 32 too but
-is not run at ws_cap 32 (correct by inspection: blockIdx.z, no tile-cap array).
+`attn_mqa_parity.cpp` covers only the Fp8/Fp4 tensor-core batch kernels: the
+other `sparse_mqa_batch` branches — `mqa_tc_partial_batch_kernel<false>`
+(F16/F16, `--kv fp16`), `launch_partial_batch<RowF16, RowF32>` (F16/F32) and
+`launch_partial_batch<RowF32, RowF32>` (F32/F32) — are tiled at 32 too but are
+not run at ws_cap 32 (correct by inspection: both families index the tile row
+via blockIdx.z, no tile-cap array).
 No timing measurement is in this note.
