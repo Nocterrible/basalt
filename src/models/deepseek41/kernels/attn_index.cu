@@ -299,6 +299,72 @@ void indexer_rank(const IndexerArgs& a, const float* qr, const int32_t* pos, int
     check_launch("idx_topk");
 }
 
+// Ragged multi-segment indexer: the window's rows in tiles of kMaxT, each tile's maximal same-segment runs scored with
+// their own segment's index keys; same workspace layout and kernels as indexer_rank, pointer-shifted per run.
+void indexer_batch(const IndexerArgs& a, int n_rows, const uint8_t* const* seg_ik, const uint8_t* row_seg,
+                   const int32_t* row_pos, const float* qr, const float* x, void* workspace, void* stream) {
+    if (n_rows < 1 || n_rows > kMaxRows || a.n_comp < 1 || workspace == nullptr)
+        basalt::throw_invalid("indexer_batch: bad args");
+    if (a.format != CacheFormat::Fp8) basalt::throw_invalid("indexer_batch: Fp8 only");
+    int n_segs = 0;
+    for (int r = 0; r < n_rows; ++r) {
+        if (row_seg[r] >= (uint8_t) kMaxRows) basalt::throw_invalid("indexer_batch: bad row segment");
+        n_segs = std::max(n_segs, (int) row_seg[r] + 1);
+    }
+    for (int i = 0; i < n_segs; ++i)
+        if (seg_ik[i] == nullptr) basalt::throw_invalid("indexer_batch: missing segment keys");
+    cudaStream_t s = as_stream(stream);
+    const IdxWs w = carve(workspace, a.n_comp);
+    const int n_blk = (a.n_comp + a.block_size - 1) / a.block_size;
+    const float w_scale = 1.0f / sqrtf((float) (kIdxHeads * kIdxDim));
+    const int gx = std::max(1, std::min((a.n_comp + kTcRows - 1) / kTcRows, 2 * device_sms()));
+    for (int r0 = 0; r0 < n_rows; r0 += kMaxT) {
+        const int tr = std::min(kMaxT, n_rows - r0);
+        gemv_bf16(a.w_q, qr + (size_t) r0 * 1280, tr, 1280, kIdxHeads * kIdxDim, w.iq, stream);
+        gemv_bf16(a.w_proj, x + (size_t) r0 * a.n_embd, tr, a.n_embd, kIdxHeads, w.iw, stream);
+        idx_rope_round_kernel<<<dim3(tr, kIdxHeads), kIdxDim, 0, s>>>(w.iq, row_pos + r0, a.rope_freq, true);
+        check_launch("idx_rope");
+        for (int o = 0; o < tr;) {   // maximal contiguous runs of one segment within the tile
+            int c = 1;
+            while (o + c < tr && row_seg[r0 + o + c] == row_seg[r0 + o]) ++c;
+            const int si = (int) row_seg[r0 + o];
+            IndexerArgs aa = a;
+            aa.comp_ik = seg_ik[si];
+            aa.cand_ids = a.cand_ids + (size_t) (r0 + o) * kMaxCandBlocks;
+            aa.cand_n = a.cand_n + r0 + o;
+            aa.out_ids = a.out_ids + (size_t) (r0 + o) * kTopK;
+            aa.out_n = a.out_n + r0 + o;
+            const float* run_iq = w.iq + (size_t) o * kIdxHeads * kIdxDim;
+            const float* run_iw = w.iw + (size_t) o * kIdxHeads;
+            const int32_t* run_pos = row_pos + r0 + o;
+            float* run_scores = w.scores + (size_t) o * a.n_comp;
+            if (a.mode == IndexMode::Level2) {
+                run_level2_tc(aa, run_iq, run_iw, run_pos, c, w_scale, run_scores, s);
+            } else {
+                launch_idx_score_tc<kTcTok>(dim3(gx, 1), s, run_iq, run_iw, run_pos, c, seg_ik[si], a.n_comp,
+                                            a.ratio, w_scale, run_scores);
+                check_launch("idx_score");
+                if (a.mode == IndexMode::Level1) {
+                    block_max_kernel<<<dim3((n_blk + 127) / 128, c), 128, 0, s>>>(
+                        run_scores, run_pos, a.n_comp, a.ratio, a.block_size, w.bscore + (size_t) o * n_blk);
+                    check_launch("block_max");
+                }
+            }
+            o += c;
+        }
+        if (a.mode == IndexMode::Level2) continue;   // as indexer_rank: the L2 run wrote out_ids/out_n
+        if (a.mode == IndexMode::Level1) {
+            select_top(w.bscore, n_blk, std::min(a.cand_blocks, kMaxCandBlocks),
+                       a.cand_ids + (size_t) r0 * kMaxCandBlocks, kMaxCandBlocks, a.cand_n + r0, row_pos + r0, a.ratio,
+                       a.block_size, w.sel, tr, s);
+            check_launch("cand_blocks");
+        }
+        select_top(w.scores, a.n_comp, kTopK, a.out_ids + (size_t) r0 * kTopK, kTopK, a.out_n + r0, row_pos + r0,
+                   a.ratio, 0, w.sel, tr, s);
+        check_launch("idx_topk");
+    }
+}
+
 // ---- batched prompt entry points ------------------------------------------------------------------------------
 
 void gemm_bf16(const uint16_t* w, const float* x, int n_tokens, int in, int out, float* y, void* stream) {
