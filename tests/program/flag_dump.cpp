@@ -73,6 +73,8 @@ void dump_common(const CommonOptions& o) {
     put("ppl_base", o.ppl_base); put("ppl_out", o.ppl_out); put("spec", o.spec);
     put("spec_given", o.spec_given); put("suffix_draft", o.suffix_draft); put("mtp_max_t", o.mtp_max_t);
     put("reproducible", o.reproducible); put("spec_oracle", o.spec_oracle); put("draft_experts", o.draft_experts);
+    put("stq_cpu_share_budget_ms", o.stq_cpu_share_budget_ms); put("stq_cpu_share_factor", o.stq_cpu_share_factor);
+    put("stq_cpu_share_min_ms", o.stq_cpu_share_min_ms); put("stq_cpu_share_max_ms", o.stq_cpu_share_max_ms);
     put("drafter_device", o.drafter_device); put("diag_teacher", o.diag_teacher); put("diag_tier_frozen", o.diag_tier_frozen);
     put("diag_sleep_refuse", o.diag_sleep_refuse);
     put("diag_dump", o.diag_dump); put("diag_tier_ram", o.diag_tier_ram); put("diag_tier_vram", o.diag_tier_vram);

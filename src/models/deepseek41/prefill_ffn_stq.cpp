@@ -176,7 +176,10 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, bool x_pre_staged
                 const PromptHost& host = m_.prompt_host();
                 const double row_bytes = (double) n * sizeof(float);
                 const size_t max_k = plan.order.size() == active.size() ? plan.order.size() - 1 : plan.order.size();
-                const double budget_s = prefillp::stq_cpu_share_budget(share_gpu_s_);
+                const model::LoadRequest& tiers = m_.tiers();
+                const double budget_s = prefillp::stq_cpu_share_budget(
+                    share_gpu_s_, tiers.stq_cpu_share_factor, (double) tiers.stq_cpu_share_min_ms / 1000.0,
+                    (double) tiers.stq_cpu_share_max_ms / 1000.0, (double) tiers.stq_cpu_share_budget_ms / 1000.0);
                 const int take = prefillp::stq_cpu_share_take(rates, plan.work, row_bytes, host.share_rows,
                                                               budget_s, max_k);
                 if (take > 0) {
