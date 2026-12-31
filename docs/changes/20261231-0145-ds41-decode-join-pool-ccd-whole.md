@@ -1,4 +1,4 @@
-# ds41 decode: whole-expert L3-domain CPU pool dispatch and fixed decode CPU share (two default-off env knobs)
+# ds41 decode: whole-expert L3-domain CPU pool dispatch and fixed decode CPU share 0.50 (DeepSeek41 defaults, env overrides kept)
 
 date: 2026-12-31
 project: basalt
@@ -19,24 +19,41 @@ files:
   - tests/kernels/cpu/pool_native_test.cpp
   - tests/kernels/cpu/pool_native_trellis.inc
   - tests/core/tier_policy_test.cpp
-Doc: domain / models/deepseek41.md - decode CPU expert pool and CPU/fetch split env knobs
+Doc: domain / models/deepseek41.md - decode CPU expert pool and CPU/fetch split defaults
 ## What changed
-- New env knob `BASALT_EXP_POOL_CCD_WHOLE` (1/true/on; unset or anything else = off): DeepSeek41's CPU expert pool
-  pins workers to the host's L3 domains (CCDs) and dispatches WHOLE experts per domain in start/finish decode batches
-  of at least as many experts as domains; a batch with fewer experts than domains keeps the striped mode-8 path.
-- New env knob `BASALT_EXP_DECODE_CPU_SHARE=F` (0..1): freezes the decode pinned-miss CPU/fetch split at CPU share F
-  (bus share B = 1 - F), bypassing the adaptive share learning and its [0.15, 0.95] clamp; unset = adaptive as today.
-- Both default off: unset env runs today's code path with no new log line and no new state.
-- Engaged knobs log one INFO line each (pool: engaged groups and workers per group; tier: fixed F and bus share B).
+- DeepSeek41 defaults (landing form; ExpertTierSpec defaults stay off / adaptive so every other model is unchanged;
+  no flags.toml):
+  - WHOLE-EXPERT L3-domain (CCD) dispatch is ON by default. The CPU expert pool pins workers to the host's L3
+    domains and dispatches WHOLE experts per domain in start/finish decode batches of at least as many experts as
+    domains; where it cannot apply (fewer than 2 L3 domains, fewer than 2 workers, pinning fails) it logs one INFO
+    line naming the reason and runs the striped pool; a batch with fewer experts than domains keeps the striped
+    mode-8 path. Env `BASALT_EXP_POOL_CCD_WHOLE` is a force-switch: 0/off/false/no = off, 1/true/yes/on = on,
+    unset = on, anything else warns once and stays on.
+  - The decode CPU share of the pinned-miss split is FIXED at 0.50 by default (bus share 0.50), bypassing the
+    adaptive share learning and its [0.15, 0.95] clamp. Env `BASALT_EXP_DECODE_CPU_SHARE`: unset = 0.50; "adaptive"
+    or "auto" = the old learned share (-1); a number = clamped to [0,1]; anything else warns once and stays 0.50.
+- Engaged state logs one INFO line each (pool: `whole-expert L3 dispatch ON, <G> groups, workers <w0+w1…>`; tier:
+  `decode CPU share fixed at 0.50 (bus share 0.50)`).
 ## Doc impact
-DeepSeek41 operations/model docs should list the two experimental, default-off env knobs and the measured reason
-(CPU-pool join wait dominates decode at width; whole-expert CCD dispatch targets CPU-expert read bandwidth, and the
-fixed CPU share is the sweep lever to move work from the exposed join to the hidden fetch leg). Both are opt-in
-experiments, not supported defaults; no config flag or flags.toml entry exists for them.
+DeepSeek41 model/operations docs: the decode CPU pool now dispatches whole experts per L3 domain by default and the
+decode CPU/fetch split is fixed at CPU share 0.50 by default; both are overridable by env only
+(`BASALT_EXP_POOL_CCD_WHOLE`, `BASALT_EXP_DECODE_CPU_SHARE`; no config flag / flags.toml entry). Other models are
+unchanged (spec defaults off / adaptive).
 ## Before -> after
-decode CPU pool splits every expert's rows across all workers of both CCDs and learns the bus share adaptively ->
-two opt-in env knobs: whole experts whole per CCD and a frozen decode CPU/fetch share; unset unchanged.
+decode CPU pool splits every expert's rows across both CCDs and learns the bus share adaptively -> DeepSeek41
+dispatches whole experts per L3 domain (where >=2 L3 domains) and fixes the decode CPU share at 0.50; env overrides
+keep the old paths (`BASALT_EXP_POOL_CCD_WHOLE=0`, `BASALT_EXP_DECODE_CPU_SHARE=adaptive`).
+## Measurements (2026-12-31 :18033 window, this box: RTX PRO 6000 + Ryzen 9950X3D, 90 GiB live config, N=8 harness,
+homes 185/199/0; exe ctl v0.12.0 (a9f18f6f82) vs cand v0.12.0 (46b0906e0b))
+- ABBA: CTL 63.09 -> CAND 58.56 ms verify mean (whole-expert + adaptive).
+- Sweep (CPU share): S0 74.50 / S25 64.08 / S50 54.67 / S75 55.44 / adaptive 58.56 ms verify.
+- Landing combo S50 vs CTL: verify 54.67 vs 63.09 = -13.3%; window total 59.32 vs 68.18 = -13.0%; tok/s/slot
+  50.6 vs 48.2; B join 7.30 -> 6.36 ms.
+- These are measurements on this box of the candidate exe with the env knobs; the default-ON + 0.50 default is a
+  landing decision and was not itself re-measured as a default build.
 ## Limits
-Experimental and default off; to be measured via CPU tests (pool_native_test parity, tier_policy_test policy) once
-the build gap opens. No decode speedup measured yet (config-only sweep arms follow); no hugepage RAM-tier allocator change; warming of
-the grouped pool is not wired for deepseek41 (it does not call warm_expert/warm_start today).
+Default-ON applies to DeepSeek41 only and engages only on hosts with >=2 L3 domains and >=2 workers (else striped
+pool, INFO line). CPU parity tests (pool_native_test whole-expert parity, tier_policy_test fixed-share policy) ran
+green on the pre-default code at 78408b8db; the default/flag parsing itself was not rebuilt (QA stage 1 diff read
+per ruling 4183). 2 MB hugepages not attempted - the RAM tier is CUDA host-NUMA VMM, a separate allocator change;
+warming of the grouped pool is not wired for deepseek41 (it does not call warm_expert/warm_start today).
