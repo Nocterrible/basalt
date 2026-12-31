@@ -283,12 +283,31 @@ bool MuseGlimmerModel::proj_mat(const std::string& name, int64_t rows, int64_t K
         }
         return proj_mat_into_dev(name, rows, K, reads, file, p, t->bytes, nv, stq, err);
     }
+    const int k2 = t ? basalt::kernels::cpu::dense_exl3_k2(t->type) : 0;
+    if (k2 != 0) {   // dense EXL3 mul1 (hybrid packs: attention projections and the lm head)
+        const std::string perr = dense_exl3_tensor_error(geo(), name, t, k2, rows, K, UINT64_MAX);
+        if (!perr.empty()) {
+            err = perr;
+            return false;
+        }
+        void* p = device_buf(t->bytes);
+        if (!p) {
+            err = "out of device memory loading " + name;
+            return false;
+        }
+        core::LoadItem it;
+        it.file = file, it.off = t->offset, it.bytes = t->bytes, it.dev = p, it.device = load_dev_;
+        reads.add(it);
+        dense_exl3_stq_mat(geo(), name, t, k2, rows, K, p, stq);
+        weight_bytes_ += t->bytes;
+        return true;
+    }
     return mat(name, rows, K, reads, file, nv, err);
 }
 
 uint64_t shared_bytes(const Geometry& g, int64_t context, KvType kv, int sessions, bool drafter, bool has_stq, bool mx8,
-                      int rows, bool kv_host_vmm, int kv_stage_slots, bool text_split, bool split, bool has_stq_drafter,
-                      bool drafter_blas) {
+                      bool head_dense, int rows, bool kv_host_vmm, int kv_stage_slots, bool text_split, bool split,
+                      bool has_stq_drafter, bool drafter_blas) {
     Pack p;
     p.geo = g;
     p.has_stq = has_stq || has_stq_drafter;
@@ -296,6 +315,7 @@ uint64_t shared_bytes(const Geometry& g, int64_t context, KvType kv, int session
     p.has_stq_drafter = has_stq_drafter;
     p.drafter_blas = drafter_blas;
     p.mx8 = mx8;
+    if (head_dense) add_dense_head(p);   // a dense head (EXL3 or PAIR1) makes attach_bytes cover vocab_rows in the scratch
     // Beside them: kernel modules, cuBLAS, stream resources, and with several slots what the others hold before their first
     // cells (logits, rings, window graphs), which no plan counts. A lone session on one card used under 64 MiB of it at 256K
     // tokens with a 4096-token picture.
@@ -343,6 +363,21 @@ bool MuseGlimmerModel::proj_mat_into_dev(const std::string& name, int64_t rows, 
         stq.blob = static_cast<const uint8_t*>(dev_dst);
         stq.rows = rows, stq.K = K, stq.rate_n = rate_n;
         stq.window = basalt::kernels::cpu::stq_pair_window(t->type), stq.bytes = t->bytes;
+        stq.k2 = 0, stq.n_parts = 1, stq.part_end[0] = (int) rows;
+        weight_bytes_ += t->bytes;
+        return true;
+    }
+    const int k2 = t ? basalt::kernels::cpu::dense_exl3_k2(t->type) : 0;
+    if (k2 != 0) {   // dense EXL3 mul1 in a layer slab
+        const std::string perr = dense_exl3_tensor_error(geo(), name, t, k2, rows, K, dst_cap);
+        if (!perr.empty()) {
+            err = perr;
+            return false;
+        }
+        core::LoadItem it;
+        it.file = file, it.off = t->offset, it.bytes = t->bytes, it.dev = dev_dst, it.device = load_dev_;
+        reads.add(it);
+        dense_exl3_stq_mat(geo(), name, t, k2, rows, K, dev_dst, stq);
         weight_bytes_ += t->bytes;
         return true;
     }
@@ -429,7 +464,11 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     };
     const auto load_embd = [&] { return load_vocab("token_embd", reads, file, embd_, placement.map_embd_host); };
     if (!defer_embd && !load_embd()) return fail(err);
-    if (!load_vocab("output", head_reads, head_file, head_, false)) return fail(err);
+    // the head: dense EXL3 (output.weight type 224+k2, n_parts 1), dense STQ_PAIR1, NVFP4_PLANES, or an 8-bit pack's MXFP8
+    if (!(pack_.mx8 ? mx8_mat("output", Vr, E, head_reads, head_file, head_, err)
+                    : proj_mat("output", Vr, E, head_reads, head_file, head_, stq_head_, err)))
+        return fail(err);
+    if (stq_head_.blob) stq_head_.part_end[0] = (int) stq_head_.rows;
     // [split] the final norm runs in the last layer's ffn_end: on that layer's card
     load_dev_ = device_of(card_of(g.n_layers - 1));
     if (!(output_norm_ = norm("output_norm.weight", false, err))) return fail(err);
@@ -633,8 +672,8 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     card_spare_ = spare;
     pool_spares_ = {spare + vision_extra};
     const auto one_conv_with = [&](int alloc_slots) {
-        return shared_bytes(g, want, kv_, (int) n_sess, has_drafter(), pack_.stq_trunk(), pack_.mx8, verify_rows(), kv_host_vmm_,
-                            alloc_slots, false, false, pack_.stq_drafter(), pack_.drafter_blas) +
+        return shared_bytes(g, want, kv_, (int) n_sess, has_drafter(), pack_.stq_trunk(), pack_.mx8, dense_head(pack_),
+                            verify_rows(), kv_host_vmm_, alloc_slots, false, false, pack_.stq_drafter(), pack_.drafter_blas) +
                spare + vision_extra + kSessionOwn + conv_bytes(g, want, kv_, has_drafter(), verify_rows(), kv_host_vmm_);
     };
     const uint64_t gran = core::vmm::supported() ? core::vmm::granularity() : 0;
@@ -650,7 +689,8 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
         const auto all_fit = [&](uint64_t free) {
             return device_kv_fits(kv_floor_shape(pack_, kv_, want, (int) n_sess, has_drafter(), verify_rows(), gran), kv_floor_,
                                   shared_bytes(g, want, kv_, (int) n_sess, has_drafter(), pack_.stq_trunk(), pack_.mx8,
-                                               verify_rows(), false, 0, false, false, pack_.stq_drafter(), pack_.drafter_blas),
+                                               dense_head(pack_), verify_rows(), false, 0, false, false, pack_.stq_drafter(),
+                                               pack_.drafter_blas),
                                   spare + vision_extra, kSessionOwn + conv_bytes(g, want, kv_, has_drafter(), verify_rows()), free);
         };
         pick_chunk();
@@ -718,7 +758,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
                            least_spare(asked, req.vision, vision_extra), req.kv_floor, kv_host_vmm_, req.kv_host_vmm_auto,
                            host_vmm_layer_, floor_shape_, floor_shapes_, floor_extras_[0], mix_err);
     if (!mix_err.empty()) return {model::Status::Error, mix_err};
-    const char* fmt = pack_.stq_trunk() ? "STQ_PAIR1 + NVFP4" : pack_.mx8 ? "MXFP8" : "NVFP4";
+    const char* fmt = pack_fmt_name(pack_);
     const int globals = global_layers(g), spilled = host_vmm_layers();
     if (kv_auto && !kv_host_vmm_)
         basalt::log::info("basalt museglimmer", "host-VMM auto: the whole KV fits, all %d global layers in VRAM", globals);
@@ -940,16 +980,16 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         }
     }
     const auto need_with = [&](int alloc_slots) {
-        const uint64_t sh = shared_bytes(g, want, kv, (int) n_sess, drafter, pack.stq_trunk(), pack.mx8, rows, kv_host_vmm,
-                                         alloc_slots, false, false, pack.stq_drafter(), pack.drafter_blas);
+        const uint64_t sh = shared_bytes(g, want, kv, (int) n_sess, drafter, pack.stq_trunk(), pack.mx8, dense_head(pack), rows,
+                                         kv_host_vmm, alloc_slots, false, false, pack.stq_drafter(), pack.drafter_blas);
         return sh + c.reserve + c.kv_full;
     };
     core::KvFloorShape shape = kv_floor_shape(pack, kv, want, (int) n_sess, drafter, rows, gran, 0, -1, true, kv_host_vmm);
     const int alloc_slots = !kv_host_vmm ? 0
                           : (n_sess == 1 && prompt_aliases_two(g, want, kv)) ? 0
                           : (staging_fits(need_with(2), free_b, shape.plan, req.kv_floor) ? 2 : (n_sess == 1 ? 0 : 1));
-    const uint64_t shared = shared_bytes(g, want, kv, (int) n_sess, drafter, pack.stq_trunk(), pack.mx8, rows, kv_host_vmm,
-                                         alloc_slots, false, false, pack.stq_drafter(), pack.drafter_blas);
+    const uint64_t shared = shared_bytes(g, want, kv, (int) n_sess, drafter, pack.stq_trunk(), pack.mx8, dense_head(pack), rows,
+                                         kv_host_vmm, alloc_slots, false, false, pack.stq_drafter(), pack.drafter_blas);
     c.workspace = shared;
     const uint64_t need = shared + c.reserve + c.kv_full;
     const int globals = global_layers(g);
