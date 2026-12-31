@@ -14,6 +14,7 @@ files:
   - src/core/expert_tier.cpp
   - src/core/expert_tier_cpu.cpp
   - src/core/expert_tier_fetch.cpp
+  - src/core/tier_reports.cpp
   - src/models/deepseek41/model.cpp
   - tests/kernels/cpu/pool_native_test.cpp
   - tests/kernels/cpu/pool_native_trellis.inc
