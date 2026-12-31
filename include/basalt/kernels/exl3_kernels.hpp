@@ -146,9 +146,10 @@ inline int64_t dense_exl3_rows_padded(int64_t rows) noexcept { return (rows + 12
 /// Bytes `dense_mul1_gemm` needs for `rows` rows (<= kDenseMul1Rows) of an n_in x n_out (true) matrix.
 size_t dense_mul1_scratch_bytes(int rows, int64_t n_in, int64_t n_out);
 /// y[R, n_out] = x[R, n_in] W for a dense EXL3 blob (type 224 + k2), in blocks of at most kDenseMul1Rows rows; n_out
-/// is the true row count (a multiple of 64); the blob holds round_up(n_out, 128) rows.
+/// is the true row count (a multiple of 64); the blob holds round_up(n_out, 128) rows. ld_x / ld_y are the row strides
+/// of x / y (0: packed n_in / n_out).
 void dense_mul1_gemm(const void* blob, const float* x, float* y, int n_in, int n_out, int R, int k2,
-                     void* scratch, size_t scratch_bytes, void* stream);
+                     void* scratch, size_t scratch_bytes, void* stream, int ld_x = 0, int ld_y = 0);
 
 // ---- dense EXL3 prompt path: the matrix dequantized once to Q8 planes for prefill::q8::gemm -----------------------
 /// Byte offset of the fp16 scales inside the scratch `dense_mul1_to_q8` writes (codes first, 256-byte aligned).

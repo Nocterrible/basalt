@@ -1,5 +1,6 @@
 // src/models/deepseek41/prefill_ffn.cpp - PrefillFfnImpl setup, the routed and shared experts' main path and the dense matvec.
 #include "models/deepseek41/prefill_ffn_internal.hpp"
+#include "models/deepseek41/dense_exl3_prompt.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -130,6 +131,7 @@ bool PrefillFfnImpl::init(std::string& err) {
     const size_t K = (size_t) g_.n_used, n = (size_t) g_.n_embd;
     max_rows_ = prefillp::stage_rows(K, cap_, g_.n_expert);
     const size_t E = (size_t) cap_ * K, R = (size_t) max_rows_, ff = (size_t) g_.n_ff_exp;
+    const int64_t nf = (int64_t) ff * std::max(g_.n_shared, 1);
     const size_t bnd_cap = 2 * (size_t) g_.n_expert + 16;
     // the largest q8 buffer either product reads; xq_tok_ holds the chunk's quantized inputs once per layer.
     // For STQ/EXL3 packs xq1_/xq2_ also double as the FP16 activation buffers for kStqChunkRows rows.
@@ -178,6 +180,38 @@ bool PrefillFfnImpl::init(std::string& err) {
         ok = ok && cudaStreamCreateWithFlags(&dq_st_, cudaStreamNonBlocking) == cudaSuccess &&
              cublasCreate(&blas_) == CUBLAS_STATUS_SUCCESS;
     }
+    // Dense EXL3 shared experts (a dense-mul1 hybrid pack): the three shexp tensors are dense EXL3 on every layer or
+    // on none; a mixed set is refused here, naming the tensors and types.
+    int shared_form = -1;   // 0: MMQ, 1: dense EXL3
+    for (int il = 0; il < g_.n_layers; ++il) {
+        const DevTensor *gt = m_.tensor(il, "ffn_gate_shexp.weight"), *up = m_.tensor(il, "ffn_up_shexp.weight"),
+                        *dn = m_.tensor(il, "ffn_down_shexp.weight");
+        if (!gt || !up || !dn) continue;   // shared() reports missing tensors
+        const int k2gt = kernels::dense_exl3_k2(gt->type), k2up = kernels::dense_exl3_k2(up->type),
+                  k2dn = kernels::dense_exl3_k2(dn->type);
+        if ((k2gt || k2up || k2dn) && !(k2gt && k2up && k2dn)) {
+            err = "deepseek41: layer " + std::to_string(il) +
+                  " mixes dense EXL3 shared experts (ffn_gate_shexp.weight ggml type " + std::to_string(gt->type) +
+                  ", ffn_up_shexp.weight " + std::to_string(up->type) + ", ffn_down_shexp.weight " +
+                  std::to_string(dn->type) + "): the pack must use dense EXL3 for all three or none";
+            return false;
+        }
+        const int form = k2gt ? 1 : 0;
+        if (shared_form < 0) shared_form = form;
+        else if (shared_form != form) {
+            err = "deepseek41: layer " + std::to_string(il) + " uses " + (form ? "dense EXL3" : "non-dense") +
+                  " shared experts while other layers use " + (shared_form ? "dense EXL3" : "non-dense") +
+                  " (ffn_gate_shexp.weight ggml type " + std::to_string(gt->type) + ")";
+            return false;
+        }
+    }
+    if (shared_form == 1) {
+        const size_t cols = std::max(n, (size_t) nf);
+        q8w_bytes_ = std::max(kernels::dense_q8_scratch_bytes(nf, (int64_t) n),
+                              kernels::dense_q8_scratch_bytes((int64_t) n, nf));
+        ok = ok && dev(q8w_, q8w_bytes_) && dev(q8_act_, prefill::q8::act_bytes(kSharedRows, (int64_t) cols)) &&
+             dev(h_, (size_t) kSharedRows * (size_t) nf * sizeof(float));
+    }
     ok = ok && pin(h_ids_, E * 4);
     for (int i = 0; i < 2; ++i) {
         ok = ok && pin(h_tok_[i], E * 4) && pin(h_map_[i], E * 4) && pin(h_bnd_[i], bnd_cap * 4) &&
@@ -222,12 +256,13 @@ bool PrefillFfnImpl::init(std::string& err) {
             add(all, e.d_type, g_.n_embd);
         }
     }
-    const int64_t nf = (int64_t) g_.n_ff_exp * std::max(g_.n_shared, 1);
     const std::pair<const char*, int64_t> shexp[] = {{"ffn_gate_shexp.weight", nf}, {"ffn_up_shexp.weight", nf},
                                                      {"ffn_down_shexp.weight", g_.n_embd}, {"engram_kv.weight", 5 * g_.n_embd}};
     for (int il = 0; il < g_.n_layers; ++il)
         for (const auto& [name, rows] : shexp)
-            if (const DevTensor* t = m_.tensor(il, name); t && mmq::fits(t->type, rows)) add(all, t->type, rows);
+            // dense EXL3 tensors are decoded from the blob at prompt time (dense_exl3_prompt.hpp), not preloaded as MMQ
+            if (const DevTensor* t = m_.tensor(il, name);
+                t && kernels::dense_exl3_k2(t->type) == 0 && mmq::fits(t->type, rows)) add(all, t->type, rows);
     for (const auto& [t, rows] : all) mmq::load(t, rows);
     if (tier_->peer_share())   // every second card runs its block's prompt products
         for (const auto& p : tier_->peers()) {
@@ -695,12 +730,42 @@ bool PrefillFfnImpl::shared(int il, int T, const float* x, float* out, void* str
     }
     const int n = g_.n_embd, nf = g_.n_ff_exp * std::max(g_.n_shared, 1);
     namespace mmq = basalt::prefill::mmq;
-    if (!mmq::fits(gt->type, nf) || !mmq::fits(up->type, nf) || !mmq::fits(dn->type, n)) {
-        err = "deepseek41: the prompt MMQ path does not cover a shared expert format of this pack";
+    const int k2gt = kernels::dense_exl3_k2(gt->type), k2up = kernels::dense_exl3_k2(up->type),
+              k2dn = kernels::dense_exl3_k2(dn->type);
+    if ((k2gt || k2up || k2dn) && !(k2gt && k2up && k2dn)) {
+        err = "deepseek41: layer " + std::to_string(il) + " mixes dense EXL3 shared experts (ffn_gate_shexp.weight ggml type " +
+              std::to_string(gt->type) + ", ffn_up_shexp.weight " + std::to_string(up->type) + ", ffn_down_shexp.weight " +
+              std::to_string(dn->type) + "): the pack must use dense EXL3 for all three or none";
         return false;
     }
     float* sg = gu_;
     float* su = gu_ + (size_t) kSharedRows * nf;
+    if (k2gt) {
+        // Dense EXL3 (mul1) shared experts: each projection dequantized to Q8 planes per sub-chunk (dense_exl3_prompt.hpp)
+        if (!q8w_ || !q8_act_ || !h_) {
+            err = "deepseek41: the dense EXL3 shared expert scratch was not allocated";
+            return false;
+        }
+        for (int t0 = 0; t0 < T; t0 += kSharedRows) {
+            const int nc = std::min(kSharedRows, T - t0);
+            const float* xt = x + (size_t) t0 * n;
+            exl3_prompt_gemm(gt->ptr, n, nf, k2gt, xt, n, nc, sg, nf, q8w_, q8w_bytes_, q8_act_, stream);
+            exl3_prompt_gemm(up->ptr, n, nf, k2up, xt, n, nc, su, nf, q8w_, q8w_bytes_, q8_act_, stream);
+            if (ops_) {
+                ops_->adapt_chunk(il, At::Gate, xt, sg, nc, stream);
+                ops_->adapt_chunk(il, At::Up, xt, su, nc, stream);
+            }
+            kernels::swiglu_clamped(sg, su, g_.clamp_shexp[(size_t) il], h_, nc, nf, nf, stream);
+            exl3_prompt_gemm(dn->ptr, nf, n, k2dn, h_, nf, nc, out + (size_t) t0 * n, n, q8w_, q8w_bytes_, q8_act_, stream);
+            if (ops_ && ops_->adapts_chunk(il, At::Down)) ops_->adapt_chunk(il, At::Down, h_, out + (size_t) t0 * n, nc, stream);
+            if (ops_) ops_->adapt_chunk(il, At::DownAfter, out + (size_t) t0 * n, out + (size_t) t0 * n, nc, stream);
+        }
+        return true;
+    }
+    if (!mmq::fits(gt->type, nf) || !mmq::fits(up->type, nf) || !mmq::fits(dn->type, n)) {
+        err = "deepseek41: the prompt MMQ path does not cover a shared expert format of this pack";
+        return false;
+    }
     // the three dense products over sub-chunks of kSharedRows tokens
     for (int t0 = 0; t0 < T; t0 += kSharedRows) {
         const int nc = std::min(kSharedRows, T - t0);
