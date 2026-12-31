@@ -28,6 +28,7 @@ Test setup: RTX 5090 at 400 W with an RTX 5060 Ti at 180 W, 121 GiB of RAM. Geom
 | Compressed rows | E2M1, an E4M3 scale per 16 values (`--kv fp16`: fp16) | decoded to fp16; fp16 tensor-core MMA flushed to fp32 per 32-dim / 16-key tile, fp32 softmax and merge (~3e-4 rel RMS vs fp32) |
 | Indexer keys and queries | E2M1, a power-of-two scale per 32 values (`--kv fp16`: fp16 keys, fp32 queries) | fp32 scores |
 | Output head | Q6_K | q8_1 activations, fp32 logits; when all experts on the head card are GPU-resident with spare VRAM headroom, greedy and narrow `top_k <= 64` decode (and DSpark) use a two-stage verify head (`q6k_vhead`: 2-bit proxy screening top-256 candidates, exact `Q6_K` `native_mmvq` rescoring on candidates, matching full `native_mmvq` on target top candidates; in DSpark, `q6k_vhead` runs before `dspark_markov_bias`, so proposals can differ if Markov bias would lift a token outside the raw top-64 while target verification remains lossless); full exact `native_mmvq` runs directly for wide sampling, logit bias, penalties, or `--diag-logits`, and lazily recomputes before `resample_row`, `row_logprobs`, or `copy_logits` |
+| Dense EXL3 (mul1) pack: attention and shared-expert projections, output head | EXL3 mul1 (type 224+k2, k2 12 or 16): output-major trellis tiles, fp16 `suh` and `svh` scales, 128-point Hadamard; eight `attn_output_a.slice.0..7` tensors per layer | decode/window: float activations on the mul1 tensor cores (`dense_mul1_gemm`, row strides `ld_x` and `ld_y`); prompt: matrix dequantized once to Q8 planes (`dense_mul1_to_q8`) then `prefill::q8` INT8 gemm; fp32 accumulation |
 
 The NVFP4 pack differs in four rows: routed experts NVFP4 (E2M1 codes, an E4M3 scale per 16 values, an FP32 scale per matrix;
 q8_1 activations on the GPU, Q8_0 on the CPU), attention and shared-expert projections Q8_0 of NVIDIA's FP8 values, the Engram
@@ -67,6 +68,7 @@ Prompt chunks run INT8 tensor-core products (`moe_iq` with per-32 INT8 activatio
 | Compressed rows | the same packed rows as decode (bitwise on random inputs); selected ids identical |
 | Sparse attention | fp16 tensor cores over the decoded rows (exact in fp16), 2.1e-4 relative RMS against fp32; bitwise independent of token count |
 | Router logits | `f32_rows_dot` tiled FP32 kernel for chunks >= 256 tokens (1.6e-5 max abs vs double ref; 10-chunk KLD 0.25891 vs 0.26042, PPL 1.8583 vs 1.8688); 3.5e-4 relative RMS against llama.cpp's batched path |
+| Dense EXL3 attention and shared-expert projections | dequantized to Q8 planes (`dense_mul1_to_q8`) then `prefill::q8` INT8 gemm, instead of decode's float mul1 tensor-core product; the segmented q8 `dense_out` over the eight slices is bitwise the same as eight separate slice calls |
 
 With a second card, each layer's experts split between the cards, both on MMQ. An expert gives the same bits on either card for
 the same launch, but MMQ's stream-k split depends on how many experts share a launch, so moving experts between launches moves the
@@ -240,6 +242,12 @@ basalt-bench --model DeepSeek-V4.1-Flash-1214-STQ-3.250bpw.basalt --kld 100 --kl
 ```
 
 Ranking spilling RAM tier victims by decayed lookup count (`look_score`, active only when `homes_.file > 0` and `!visit_reads_`) shifts which experts stay resident in RAM versus refilling from disk without changing expert arithmetic. On the same pinned spilling `1214` STQ setup (`30` VRAM / `76` RAM / `278` file homes per layer, `6,120,000` lookups, `647,397 -> 610,664` file reads, `file 10.6% -> 10.0%`), a 100-chunk (`25,500`-row) paired check against `dsv41-bf16-base.kld` (SHA-256 `f3b1a7e2d6d9ab47b98f7c18de8558a2455f907aae2f26dd53144f484aa63608`, base PPL `2.7314`) shows statistically zero delta: mean KLD `0.44464 -> 0.44480` (paired `+0.00016 ± 0.00059`, 2,000 whole-chunk bootstrap 95% CI `-0.00105` to `+0.00128`), median `0.10721 -> 0.10738`, p99 `4.0706 -> 4.0740`, top-1 `78.65% -> 78.63%` (`-0.03 ± 0.08` pp, 95% CI `-0.17` to `+0.12`, net `-7` of `25,500` rows), and PPL `3.5072 -> 3.5085` (ratio `1.00038`, 95% CI `0.99859` to `1.00204`).
+
+## Dense EXL3 (mul1) pack
+
+On a dense EXL3 pack the prompt output projection (`dense_out`) is one segmented Q8 gemm over the eight `attn_output_a` slices, with the slice weight planes dequantized once per layer per chunk and a per-segment activation column offset (`act_col0`); it is bitwise the same as the eight separate `dense_mul1_to_q8` + `quantize` + `gemm` calls. The decode product of the dense `attn_kv` weight on the priority branch stream uses its own scratch (`exl3_br`), fixing a spec-decode scratch race; there is no numeric change on the serial path. The planner counts the dense Q8 prompt scratch in `Dims::dense_q8_bytes` (139.1 MiB, 145,833,984 bytes on DeepSeek-V4.1), added once in `fixed_bytes` and 0 for packs without dense EXL3 prompt tensors.
+
+Measured on a dense EXL3 pack with 16,384-token chunks: the `dense_out` bracket falls from 261.49 to 192.07 ms (-26.5%), prefill rises from 6,702.6 to 6,879.4 t/s at 131k (+2.64%, +0.55% at 32k), and ttft falls from 6.709 to 6.676 s at 32k and 21.677 to 21.059 s at 131k. The q8 `dense_out` change is inert on the regular MXFP8-dense pack.
 
 ## Lossy routing flags
 
