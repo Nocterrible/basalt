@@ -16,6 +16,7 @@
 #include "basalt/log.hpp"
 #include "basalt/model/pack_json.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
@@ -307,7 +308,14 @@ model::SplitSpec Hy4Model::split_spec(const model::GpuCards& c) const {
     }
     s.fixed = {kSplitPromptFloor, kSplitPromptFloor + head_side};
     if (has_stq_layers()) {   // the STQ prompt path's per-card scratch: the FP16 dequant ring, the gate/up intermediate,
-        const uint64_t stq_room = ctxp::stq_split_room_bytes(g.n_latent, g.n_ff_exp);   // the fused path and the staging (session's build_scratch)
+        // the fused path and the staging (session's build_scratch), plus the EXL3 MXFP8 prompt batch: weight blocks,
+        // guard rows ([kStqMxRows][2F] fp32), 3 activation planes, small tables
+        const uint64_t mx_exp = (uint64_t) kernels::exl3_mxfp8_expert_bytes(g.n_latent, g.n_ff_exp);
+        const uint64_t mx_act = (uint64_t) prefill::mxfp8::act_bytes(kernels::kStqMxRows, g.n_latent);
+        const uint64_t stq_room = ctxp::stq_split_room_bytes(g.n_latent, g.n_ff_exp) +
+                                  (uint64_t) kernels::kStqMxBatch * mx_exp +
+                                  (uint64_t) kernels::kStqMxRows * 8ull * (uint64_t) g.n_ff_exp + 3ull * mx_act +
+                                  (4ull << 20);
         for (uint64_t& f : s.fixed) f += stq_room;
     }
     split_room_.clear();
@@ -559,6 +567,19 @@ model::Result Hy4Model::plan(const model::LoadRequest& req, core::LoadPlan& read
         d.type = t.type;
         d.bytes = t.bytes;
         d.shape = t.shape;
+        // dense EXL3 (mul1) projections of a hybrid pack: type 224 + k2, blob [trellis output-major | suh | svh];
+        // inputs are whole 128-value blocks, outputs a multiple of 64 (a 64-row tail is stored at 128 rows: the blob
+        // covers dense_exl3_rows_padded(shape[1]) rows, e.g. attn_kv_a_mqa 576 -> 640)
+        if (t.type >= kernels::kDenseExl3TypeBase && t.type <= kernels::kDenseExl3TypeBase + 16) {
+            const int k2 = kernels::dense_exl3_k2(t.type);
+            const int64_t k_in = t.shape.size() == 2 ? (int64_t) t.shape[0] : 0;
+            const int64_t rows = t.shape.size() == 2 ? (int64_t) t.shape[1] : 0;
+            if (!k2 || t.shape.size() != 2 || k_in <= 0 || rows <= 0 || k_in % kernels::cpu::kExl3Had || rows % 64 ||
+                t.bytes != kernels::dense_exl3_blob_bytes(k_in, kernels::dense_exl3_rows_padded(rows), k2))
+                return {model::Status::Error, "hy4flash: dense EXL3 tensor " + name + " is not a type 224+k2 blob of"
+                        " 128-input blocks and 64-output blocks with a matching size"};
+            d.exl3_k2 = k2;
+        }
         // the output head: the pack's BF16 rows rounded to Q8_0 as they load, read by the target and the drafts alike
         const bool head_q8 = name == "output.weight";
         if (head_q8) {

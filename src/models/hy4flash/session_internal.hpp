@@ -28,6 +28,7 @@
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/logprobs.hpp"
@@ -42,6 +43,7 @@
 #include "basalt/program/expert_spill.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/prefill/q8_gemm.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/batch_driver.hpp"
@@ -252,6 +254,8 @@ private:
     void q8p_mmvq_pair(const DevTensor* a, const DevTensor* b, const void* x_q8_1,
                        float* ya, int na, float* yb, int nb, int n_in, int ncols);
     void gemm(const DevTensor* w, const float* x, float* y, int n_in, int n_out, int R);
+    void gemm_exl3(const DevTensor* w, const float* x, float* y, int n_in, int n_out, int R);   // a dense EXL3 (mul1) projection
+    static constexpr int kExl3Q8Rows = 32;   // R at or above which a dense EXL3 projection takes the Q8 dequant + INT8 gemm path
     void heads_product(const DevTensor* w, const float* x, int x_head_stride, int x_tok_stride, int H, int rows, int k, int R, float* y);
     void gemm_mmq_q8(const DevTensor* w, const void* xq, float* y, int n_in, int n_out, int nb);
     void quant_n(int R);
@@ -576,6 +580,10 @@ private:
     int32_t* pos_d_ = nullptr;   // a decode window's first position on the card (swa_meta reads it)
     int32_t* pos_h_ = nullptr;   // its pinned host copy (a window ends synchronized, so the last copy has read it)
     void* attw_ = nullptr;   // the chunked attention's workspace
+    void* exl3_scratch_ = nullptr;   // the dense EXL3 projections' transformed activations and inner products
+    size_t exl3_scratch_bytes_ = 0;
+    void* exl3_q8_ = nullptr;        // the dense EXL3 prompt path's dequantized Q8 planes (codes + fp16 scales)
+    size_t exl3_q8_bytes_ = 0;
     int cells_stride_ = 0, rows_ = 0, arows_ = 0, steps_ = 0, max_heads_ = 0;
     static constexpr size_t kStageInts = (size_t) 4 << 20;   // the mapped staging of a prompt's small inputs
     int32_t *stage_h_ = nullptr, *stage_d_ = nullptr, *bounds_tab_ = nullptr;   // stage_*: the card's scratch's
@@ -639,6 +647,16 @@ private:
     cudaEvent_t stq_dq_done_[kStqDqSlots] = {}, stq_dq_free_[kStqDqSlots] = {};
     uint16_t* stq_x_f16_ = nullptr;   // the chunk's latent rows in FP16 (the prompt's buffers, adopt)
     uint8_t* stq_batch_blobs_[2] = {nullptr, nullptr};
+    // the EXL3 routed-expert MXFP8 prompt batch (the card's scratch's, adopt): weight blocks, guard rows, activation
+    // planes, and the small device tables with their pinned host twins
+    void *stq_mx_w_ = nullptr, *stq_mx_gact_ = nullptr, *stq_mx_uact_ = nullptr, *stq_mx_hact_ = nullptr;
+    float* stq_mx_z_ = nullptr;
+    const unsigned long long* stq_mx_blobs_[bk::kStqMxSlots] = {};
+    const int32_t *stq_mx_bounds_[bk::kStqMxSlots] = {}, *stq_mx_blkoff_[bk::kStqMxSlots] = {};
+    unsigned long long* h_stq_mx_blobs_[bk::kStqMxSlots] = {};
+    int32_t *h_stq_mx_bounds_[bk::kStqMxSlots] = {}, *h_stq_mx_blkoff_[bk::kStqMxSlots] = {};
+    cudaEvent_t stq_mx_done_[bk::kStqMxSlots] = {};
+    int stq_mx_slot_ = 0;
     int32_t* stq_tok_h_[2] = {nullptr, nullptr};   // the prompt's pinned staging of the launches' token rows (adopt)
     uint32_t* stq_v8_h_[2] = {nullptr, nullptr};   // the prompt's pinned staging of the v8 plans (adopt)
     int64_t stq_v8_max_rows_ = 0;   // the largest grouped batch whose scratch fits gu
