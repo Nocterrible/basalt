@@ -429,6 +429,7 @@ private:
     DsModel& m_;
     const Geometry& g_;
     std::vector<cudaGraphExec_t> head_g_, tail_g_;
+    std::vector<cudaGraphExec_t> batch_post_g_;   // [layer * (batch_rows() + 1) + R] the batch post-attention span
     int adapter_ = adapter::Bank::kBase;  ///< the conversation's (set_adapter)
     core::ExpertTier* lossy_ = nullptr;   ///< in a decode window with --route-tail-skip / --route-prior on: the tier
     static constexpr int kHistoryCap = 4096;
