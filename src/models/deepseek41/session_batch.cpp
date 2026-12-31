@@ -352,7 +352,7 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
                                 op_[(size_t) card]->graph_capable();
         if (post_graph) {
             cudaGraphExec_t& gx = batch_post_g_[(size_t) il * (size_t) (m_.batch_rows() + 1) + (size_t) R];
-            if (!run_graph(gx, post_attn)) return false;
+            if (!run_graph(gx, ctxp::graph_use_node_priority(false, R, m_.tiers().reproducible), post_attn)) return false;
         } else if (!post_attn()) {
             return false;
         }
