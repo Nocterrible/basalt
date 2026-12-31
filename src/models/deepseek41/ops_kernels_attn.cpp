@@ -150,7 +150,7 @@ bool KernelOps::attn_rows(int il, int n_segs, KernelOps* const* seg, const int* 
             ia.w_q = (const uint16_t*) iqb->ptr;
             ia.w_proj = (const uint16_t*) ipj->ptr;
             ia.rope_freq = freq_[1];
-            index_seg(0);
+            if (!(n_segs > 1 && fmt_ == CacheFormat::Fp8)) index_seg(0);
         }
     }
 
@@ -168,9 +168,25 @@ bool KernelOps::attn_rows(int il, int n_segs, KernelOps* const* seg, const int* 
         // the selection waits for the latent, the head weights and the layer's index keys; each later segment's
         // head weights follow the last selection on the same branch (one workspace)
         if (!after(ms, br_[1], br_ev_[2])) return failed("attention branch");
-        for (int i = 0; i < n_segs; ++i) {
-            if (i > 0) index_seg(i);
-            indexer_rank(ia, qr_ + (size_t) row0[i] * kAttnQRank, dpos(i), nr[i], iws_, br_[1]);
+        if (n_segs > 1 && fmt_ == CacheFormat::Fp8) {
+            const uint8_t* seg_ik[kMaxRows];
+            uint8_t row_seg[kMaxRows];
+            for (int i = 0; i < n_segs; ++i) {
+                seg_ik[i] = seg[i]->comp_ik_[ks];
+                for (int t = 0; t < nr[i]; ++t) row_seg[row0[i] + t] = (uint8_t) i;
+            }
+            IndexerArgs ab = ia;   // the base (row-0) outputs; indexer_batch tiles the window's R rows across segments
+            ab.comp_ik = nullptr;
+            ab.cand_ids = cand_;
+            ab.cand_n = cand_n_;
+            ab.out_ids = ids_;
+            ab.out_n = idn_;
+            indexer_batch(ab, R, seg_ik, row_seg, qpos, qr_, x, iws_, br_[1]);
+        } else {
+            for (int i = 0; i < n_segs; ++i) {
+                if (i > 0) index_seg(i);
+                indexer_rank(ia, qr_ + (size_t) row0[i] * kAttnQRank, dpos(i), nr[i], iws_, br_[1]);
+            }
         }
     }
     if (touched(il, At::Qb)) {   // and before the heads' rotation
