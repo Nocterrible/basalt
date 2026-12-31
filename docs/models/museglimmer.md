@@ -42,6 +42,18 @@ bin/basalt serve Muse-Glimmer-1.5-30B-STQ-2.50bpw-Attn3.00.basalt --gpu 0 --kv i
 bin/basalt serve Muse-Glimmer-1.5-30B-STQ-2.00bpw-Attn2.50.basalt --gpu 0 --kv int8 --max-context 131072 --spec 16 --vision dynamic --vram-reserve-mib 300
 ```
 
+### Dense EXL3 packs
+
+Dense EXL3 (`mul1` codebook) packs replace any of the trunk's dense projections (`attn_qgkv`, `attn_output`,
+`ffn_gate`, `ffn_up`, `ffn_down`) and the output head (`output.weight`) with EXL3 trellis matrices in the pack's
+`exl3` section, the rest staying in their own formats (NVFP4, or `STQ_PAIR1` in a mixed pack)
+([precision](../precision/museglimmer.md#dense-exl3-packs)). Type ids are 224 + k2,
+with k2 admitted only as 8 or 12 (4.0 and 6.0 bpw); k2 is per tensor, so gate, up and down may mix bitrates.
+`meta.exl3` (or `meta.hybrid.regions.exl3` in a hybrid pack) and a strict `exl3.layout` header carry `exl3 dense mul1
+v1`, `mul1`, `pair_major`, `83dcd12d` and hadamard 128. An `attn_qgkv` matrix may split into four parts (q, attn-gate,
+k, v) on 256-row boundaries, matching the prompt path's 256-row TMA tile. It is served with the same command and the
+same options; the engine takes the format from the pack's tensor types.
+
 ### 8-bit packs
 
 `tools/convert/convert.py --checkpoint BF16_DIR --drafter DIR --vision-from NVFP4_DIR` builds an MXFP8 pack (type 46) from
@@ -97,6 +109,11 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
   window widths, CUDA graph replay, and `--gpu-mode split`. Prompt chunks run block-scaled MXFP8 (`mxf8f6f4`, FP32
   accumulation) with row-invariant chunk splits and alias STQ activation scratch onto dead attention buffers. On a two-card
   split, INT8 prompt reads stage the cache to fp16 as the NVFP4 pack does.
+- **Dense EXL3 packs (`mul1`):** decode windows decode the mul1 trellis weights on the fly through the shared dense
+  STQ decode kernels, with up to four activation slots for a four-part `attn_qgkv`, and read a dense head through the
+  same kernels. Prompt chunks keep the packed short-read GEMM path for PAIR1 only; dense EXL3 weights dequantize to
+  MXFP8 scratch and run the TMA strip GEMM, and the STQ prompt buffers alias the dead attention projection buffer only
+  when all four activation slots fit there (else the standalone STQ carve).
 
 ## Memory
 
