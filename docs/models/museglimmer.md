@@ -84,8 +84,10 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
   suite's conversations, 10,151 rows, `--kv int8`), against Meta's BF16 model and against the NVFP4 release
   as vLLM serves it (mean KLD over the top 256 / its p99 / same top-1):
 
-| prompt attention projections | vs BF16 | vs the NVFP4 release in vLLM | | --- | --- | --- | | W4A4, per-token scales (this path) | 0.0612 / 0.691 / 92.32% |
-0.0430 / 0.472 / 93.60% | | A16 (the release's recipe) | 0.0534 / 0.618 / 92.77% | 0.0354 / 0.383 / 94.37% |
+  | prompt attention projections | vs BF16 | vs the NVFP4 release in vLLM |
+  | --- | --- | --- |
+  | W4A4, per-token scales (this path) | 0.0612 / 0.691 / 92.32% | 0.0430 / 0.472 / 93.60% |
+  | A16 (the release's recipe) | 0.0534 / 0.618 / 92.77% | 0.0354 / 0.383 / 94.37% |
 
   Decode is A16 either way.
 - **STQ packs (`PAIR1`):** decode windows (`T = 1..64`) decode trellis weights on the fly against FP16 activations using
