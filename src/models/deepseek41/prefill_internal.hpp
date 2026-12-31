@@ -11,10 +11,12 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -127,11 +129,17 @@ public:
     ~StageWorker() { stop(); }
 
     /// Idempotent: spawns the thread if it is not running.
-    void start() {
+    bool start(std::string& err) {
         std::lock_guard<std::mutex> lk(mu_);
-        if (th_.joinable()) return;
+        if (th_.joinable()) return true;
         stop_ = false;
-        th_ = std::thread([this] { run(); });
+        try {
+            th_ = std::thread([this] { run(); });
+        } catch (const std::system_error& e) {
+            err = e.what();
+            return false;
+        }
+        return true;
     }
 
     /// Idempotent: discards an untaken job, waits out a running one, joins. Resets the job state.
@@ -152,6 +160,7 @@ public:
         done_ = false;
         ok_ = true;
         err_.clear();
+        failure_ = nullptr;
     }
 
     /// A job posted, running, or finished and not yet collected.
@@ -179,6 +188,17 @@ public:
         t = t_;
         t_ = EngramTiming{};
         done_ = false;
+        if (failure_) {
+            // Format the failure on the submitting thread, outside the worker's exception handler.
+            try {
+                std::rethrow_exception(failure_);
+            } catch (const std::exception& e) {
+                err = e.what();
+            } catch (...) {
+                err = "Engram staging failed";
+            }
+            failure_ = nullptr;
+        }
         return ok_;
     }
 
@@ -193,6 +213,7 @@ public:
         done_ = false;
         ok_ = true;
         err_.clear();
+        failure_ = nullptr;
         t_ = EngramTiming{};
     }
 
@@ -212,10 +233,17 @@ private:
             }
             EngramTiming t;
             std::string err;
-            const bool ok = job ? job(err, t) : true;
+            bool ok = false;
+            std::exception_ptr failure;
+            try {
+                ok = !job || job(err, t);
+            } catch (...) {
+                failure = std::current_exception();
+            }
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 ok_ = ok;
+                failure_ = std::move(failure);
                 err_ = std::move(err);
                 t_ = t;
                 busy_ = false;
@@ -231,6 +259,7 @@ private:
     Job job_;
     bool stop_ = false, posted_ = false, busy_ = false, done_ = false, ok_ = true;
     std::string err_;
+    std::exception_ptr failure_;
     EngramTiming t_;
 };
 
