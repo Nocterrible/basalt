@@ -89,13 +89,15 @@ public:
 
 
     bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model::FlagArgs&, program::CommonOptions& o, int&) const override {
-        if (row.id == model::Flag::ple_row_cache) {
-            o.engram_cache_rows = value.number;
-            return true;
+        switch (row.id) {
+        case model::Flag::ple_row_cache: o.engram_cache_rows = value.number; return true;
+        case model::Flag::draft_experts: o.draft_experts = (int) value.number; return true;
+        case model::Flag::stq_cpu_share_budget_ms: o.stq_cpu_share_budget_ms = (int) value.number; return true;
+        case model::Flag::stq_cpu_share_factor: o.stq_cpu_share_factor = value.real; return true;
+        case model::Flag::stq_cpu_share_min_ms: o.stq_cpu_share_min_ms = (int) value.number; return true;
+        case model::Flag::stq_cpu_share_max_ms: o.stq_cpu_share_max_ms = (int) value.number; return true;
+        default: return false;
         }
-        if (row.id != model::Flag::draft_experts) return false;
-        o.draft_experts = (int) value.number;
-        return true;
     }
 
     model::KvFormats kv_formats() const override { return {{"fp8"}, {"fp16"}}; }
@@ -116,6 +118,21 @@ public:
         }
         if (o.draft_experts < 0 || o.draft_experts > 128 || o.draft_experts % 32 != 0) {
             basalt::log::error("basalt deepseek41", "--draft-experts %d: 32, 64, 96 or 128, or 0 for all", o.draft_experts);
+            return 2;
+        }
+        // The routed STQ/EXL3 CPU-share budget flags: the parser clamps the integer ones at 0 (the table's min);
+        // a fixed budget, the derived fraction and the clamps must still be usable together.
+        if (!(o.stq_cpu_share_factor > 0.0) || o.stq_cpu_share_factor > 10.0) {
+            basalt::log::error("basalt deepseek41", "--stq-cpu-share-factor %g: > 0 and <= 10", o.stq_cpu_share_factor);
+            return 2;
+        }
+        if (o.stq_cpu_share_budget_ms < 0 || o.stq_cpu_share_budget_ms > 60000) {
+            basalt::log::error("basalt deepseek41", "--stq-cpu-share-budget-ms %d: 0 to 60000 (0 = auto)", o.stq_cpu_share_budget_ms);
+            return 2;
+        }
+        if (o.stq_cpu_share_min_ms < 0 || o.stq_cpu_share_max_ms > 60000 || o.stq_cpu_share_min_ms > o.stq_cpu_share_max_ms) {
+            basalt::log::error("basalt deepseek41", "--stq-cpu-share-min-ms %d, --stq-cpu-share-max-ms %d: 0 to 60000, min not above max",
+                               o.stq_cpu_share_min_ms, o.stq_cpu_share_max_ms);
             return 2;
         }
         core::ModelFile file;

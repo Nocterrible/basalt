@@ -66,7 +66,7 @@ struct CpuRows {
     std::vector<int32_t> act_tokens, pair;   // distinct input tokens, then one (token, slot) pair per output
 
     void add(const Geometry& g, const PromptHost& host, const uint8_t* blob, const std::vector<int32_t>& pairs,
-             std::vector<int32_t>& tok_row);
+             std::vector<int32_t>& tok_row, const kernels::cpu::NativeFmt* fmt_override = nullptr);
     void run(const PromptHost& host, const kernels::cpu::NativeFmt& fmt, kernels::cpu::ExpertPool& pool,
              bool parallel_quant = false);
 };
@@ -134,6 +134,7 @@ private:
     // prefill_ffn_stq.cpp
     bool routed_stq(int il, int T, const float* x, bool x_pre_staged, const float* w, float* out,
                     cudaStream_t st, std::string& err);
+    void sample_share_span(int buf);
 
     struct Share {
         CpuRows cpu;
@@ -248,7 +249,8 @@ private:
         cudaEvent_t copied = nullptr, done = nullptr;
         int64_t blob_lo = 0, blob_hi = 0;
     };
-    Stage stage_[2];
+    Stage stage_[prefillp::kStqStageRing];   ///< [0,2) the two-launch ring (MMQ paths); an all-STQ/EXL3 pack uses [0, stq_ring_) as the STQ routed Phase-2 ring
+    int stq_ring_ = 2;                      ///< STQ routed Phase-2 staging ring in use (all-STQ/EXL3 pack: kStqStageRing, 2 after a fallback)
     prefillp::EarlyExperts early_;
     int early_layer_ = -1;
     std::vector<std::vector<int>> recent_;   // first main-card experts of each layer in the previous chunk
@@ -309,6 +311,9 @@ private:
     cudaEvent_t cpu_hrows_done_ev_ = nullptr;
     bool cpu_hrows_pending_ = false;
     cudaEvent_t h_done_[2] = {nullptr, nullptr};
+    cudaEvent_t share_start_ev_[2] = {nullptr, nullptr}, share_end_ev_[2] = {nullptr, nullptr};
+    bool share_span_armed_[2] = {false, false};
+    double share_gpu_s_ = 0.0;   // 0.6-alpha EMA of the routed GPU span, seconds
     basalt::prefill::mmq::Context ctx_;
     bool has_stq_ = false, all_stq_ = false;
     cublasHandle_t blas_ = nullptr;

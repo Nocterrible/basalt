@@ -40,6 +40,10 @@ PrefillFfnImpl::~PrefillFfnImpl() {
     }
     for (int i = 0; i < 2; ++i)
         if (h_done_[i]) cudaEventDestroy(h_done_[i]);
+    for (int i = 0; i < 2; ++i) {
+        if (share_start_ev_[i]) cudaEventDestroy(share_start_ev_[i]);
+        if (share_end_ev_[i]) cudaEventDestroy(share_end_ev_[i]);
+    }
     if (cpu_hrows_done_ev_) cudaEventDestroy(cpu_hrows_done_ev_);
     if (ring_free_) cudaEventDestroy(ring_free_);
     if (ids_ev_in_) cudaEventDestroy(ids_ev_in_);
@@ -177,6 +181,8 @@ bool PrefillFfnImpl::init(std::string& err) {
                  cudaEventCreateWithFlags(&dq_done_[i], cudaEventDisableTiming) == cudaSuccess &&
                  cudaEventCreateWithFlags(&dq_free_[i], cudaEventDisableTiming) == cudaSuccess;
         }
+        for (int i = 0; i < 2; ++i)
+            ok = ok && cudaEventCreate(&share_start_ev_[i]) == cudaSuccess && cudaEventCreate(&share_end_ev_[i]) == cudaSuccess;
         ok = ok && cudaStreamCreateWithFlags(&dq_st_, cudaStreamNonBlocking) == cudaSuccess &&
              cublasCreate(&blas_) == CUBLAS_STATUS_SUCCESS;
     }
@@ -218,15 +224,38 @@ bool PrefillFfnImpl::init(std::string& err) {
              cudaEventCreateWithFlags(&h_done_[i], cudaEventDisableTiming) == cudaSuccess;
     }
     const size_t stage_cap = all_stq_ ? 1 : (size_t) kStageExperts;
-    for (int i = 0; i < 2; ++i) {
+    // STQ routed Phase-2 staging ring: an all-STQ/EXL3 pack stages through kStqStageRing buffers (one expert each) so
+    // its blob copies run ahead of the products; every other pack keeps the two launches of kStageExperts. The pinned
+    // host twins are PromptHost::stage (pinned before the tier read the free RAM). Stages 2.. are optional: missing
+    // host twins or a failed device allocation fall back to ring 2, never fail init.
+    int ring = all_stq_ ? prefillp::kStqStageRing : 2;
+    for (int i = 2; i < ring; ++i)
+        if (!host.stage[i]) {
+            basalt::log::warn("basalt deepseek41", "STQ staging ring: host stage %d unavailable -> ring 2", i);
+            ring = 2;
+            break;
+        }
+    for (int i = 0; i < ring; ++i) {
         Stage& b = stage_[i];
         b.host = host.stage[i];
+        const bool before = ok;
         ok = ok && dev(b.blobs, slot_ * stage_cap + (has_iq_ ? 16 : 0)) && dev(b.tok, R * 4) &&
              dev(b.w_gu, kStageExperts * sizeof(void*)) && dev(b.w_dn, kStageExperts * sizeof(void*)) &&
              pin(b.h_w_gu, kStageExperts * sizeof(void*)) && pin(b.h_w_dn, kStageExperts * sizeof(void*)) &&
              cudaEventCreateWithFlags(&b.copied, cudaEventDisableTiming) == cudaSuccess &&
              cudaEventCreateWithFlags(&b.done, cudaEventDisableTiming) == cudaSuccess;
+        if (!ok && before && i >= 2) {   // an extra ring stage did not fit: clear the error, fall back to ring 2
+            (void) cudaGetLastError();
+            basalt::log::warn("basalt deepseek41", "STQ staging ring: stage %d allocation failed -> ring 2", i);
+            ring = 2;
+            ok = true;
+            break;
+        }
     }
+    stq_ring_ = ring;
+    if (all_stq_)
+        basalt::log::info("basalt deepseek41", "STQ staging ring: %d stages (%d extra, %llu MiB dev)",
+                          ring, ring - 2, (unsigned long long) ((uint64_t) (ring - 2) * (slot_ * stage_cap + R * 4) >> 20));
     ok = ok && cudaStreamCreateWithFlags(&copy_, cudaStreamNonBlocking) == cudaSuccess &&
          cudaStreamCreateWithFlags(&ids_st_, cudaStreamNonBlocking) == cudaSuccess &&
          cudaEventCreateWithFlags(&ids_ev_in_, cudaEventDisableTiming) == cudaSuccess &&
@@ -330,6 +359,7 @@ void PrefillFfnImpl::detach() {
     }
     for (int i = 0; i < 2; ++i)
         if (h_done_[i]) cudaEventSynchronize(h_done_[i]);
+    for (int i = 0; i < 2; ++i) share_span_armed_[i] = false;
     for (const auto& o : pf_out_) pf_events_.push_back(o.first);
     pf_out_.clear();
     pf_ready_ = 0;
@@ -524,6 +554,7 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     }
     const int buf = il & 1;
     if (!stage_ok(cudaEventSynchronize(h_done_[buf]), err)) return false;
+    if (layer_is_exl3(el)) sample_share_span(buf);
     if (layer_is_exl3(el)) {
         ahead_primed_ = false;
         if (m_.cards() > 1 && (run_layers_ <= 0 || il == tier_lo_ + run_layers_ - 1) && !wait_cpu_rows(err))

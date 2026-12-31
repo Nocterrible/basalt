@@ -1,7 +1,7 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
 // table preamble 3557 sha256 ae4442590b8ed6369c176ddb799da725c1dfa5fc0ecec55536da84e8ec6db305
 //
-// table engine 72339 sha256 32161d6b6c60dda59e8a9fd5c94006c29d5552a369f37fba91788449175a3062
+// table engine 74689 sha256 c863f71eed1aa89b4ab665dd27ffa803d4f45b2f1054a25bc922b076ee60c648
 //
 // table server 33403 sha256 0c91de2fb64f07d93c68a5812511e7aefe8513cd0fa1b7183794e77339684359
 //
@@ -148,6 +148,10 @@ BASALT_FLAG(stage_timing, "--stage-timing", Switch, false, false, 0x1, 0x0, 0, "
 BASALT_FLAG(stall_seconds, "--stall-seconds", Int, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(stats, "--stats", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(stop_eos, "--stop-eos", Switch, true, false, 0x0, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(stq_cpu_share_budget_ms, "--stq-cpu-share-budget-ms", Int, false, false, 0x2, 0x7ff, 0, "", "", "basalt")
+BASALT_FLAG(stq_cpu_share_factor, "--stq-cpu-share-factor", F64, false, false, 0x2, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(stq_cpu_share_max_ms, "--stq-cpu-share-max-ms", Int, false, false, 0x2, 0x7ff, 0, "", "", "basalt")
+BASALT_FLAG(stq_cpu_share_min_ms, "--stq-cpu-share-min-ms", Int, false, false, 0x2, 0x7ff, 0, "", "", "basalt")
 BASALT_FLAG(suffix_draft, "--suffix-draft", Int, false, false, 0xff, 0x5f, 0, "", "", "basalt")
 BASALT_FLAG(tail_role_token, "--tail-role-token", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(temperature, "--temperature", Custom, true, false, 0x0, 0x0, 0, "", "", "basalt")

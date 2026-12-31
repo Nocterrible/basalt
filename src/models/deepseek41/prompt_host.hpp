@@ -1,8 +1,10 @@
 // src/models/deepseek41/prompt_host.hpp - the host memory prompts and images take at their peak, allocated once at start.
 #pragma once
 
+#include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/vision/preprocess.hpp"
 #include "models/deepseek41/pack.hpp"
+#include "models/deepseek41/prefill_plan.hpp"
 
 #include <cstdint>
 #include <string>
@@ -39,10 +41,11 @@ public:
     size_t slot = 0;                    ///< bytes of one staged expert (staged_stride of the largest layer)
     uint8_t* ring = nullptr;            ///< [ring_pieces][slot], pinned
     int ring_pieces = 0;
-    uint8_t* stage[2] = {};             ///< [kStageExperts][slot] each, pinned: a short read's two launches
+    uint8_t* stage[prefillp::kStqStageRing] = {};   ///< pinned host stage twins: [0,2) the MMQ path's two launches ([kStageExperts][slot] each); an all-STQ/EXL3 pack also gets [2, kStqStageRing) ([slot] each): the STQ routed Phase-2 staging ring
     int share_rows = 0;                 ///< capacity in distinct inputs and in output pairs
     float* hrows = nullptr;             ///< [share_rows][n_embd] distinct inputs, then CPU outputs, pinned and mapped
-    uint8_t* act = nullptr;             ///< [share_rows][kNativeActBytes] the CPU's quantized inputs
+    uint8_t* act = nullptr;             ///< [share_rows][act_stride] the CPU's quantized inputs
+    size_t act_stride = kernels::cpu::kNativeActBytes;   ///< bytes per token's activation row (EXL3 F32 rows are wider)
     struct GpuDeviceRates {
         int device = -1;
         double link0 = 0.0;

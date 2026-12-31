@@ -192,6 +192,23 @@ modes it runs.
   configurations, packs containing any STQ/EXL3 layer, single-worker pools and `--reproducible` keep the fixed
   small-row rule. Outside `--reproducible`, that rule skips experts already being copied to the card. Read-ahead and
   decode use their own schedules.
+- On a single discrete card with routed STQ/EXL3 experts pinned in RAM, prompt chunks of at least 128 tokens can
+  compute a priced prefix of the layer's small routed experts on the CPU pool in a thread beside the GPU's Phase-2
+  copies, instead of copying and multiplying them on the card. By default the take fits a budget of 0.75 x an
+  exponential average of the layer's measured routed GPU span, clamped to 12 to 50 ms (0.020 s before any span
+  exists); the budget flags below override it. The share runs when there is one card, no second card, no
+  `--reproducible` and a worker pool other than 1; in that case the wide 12,288-row CPU prompt buffers are allocated
+  at start. Which experts the share takes follows routing and the budget, so it moves the prompt's rounding
+  ([precision](../precision/deepseek41.md#stq-prompt-cpu-share)).
+- On an all-STQ/EXL3 pack the routed Phase-2 staging ring is 4 stages of one expert each (`kStqStageRing`), so blob
+  copies run ahead of the products. It adds about 21 MiB of device memory (counted in `fixed_bytes`) and about
+  21 MiB of pinned host twins; a pack falls back to 2 stages when an extra stage does not fit.
+- **STQ CPU share flags** (engine flags, DeepSeek-V4.1 only; the table of all four is
+  [configuration](../configuration/index.md)): `--stq-cpu-share-budget-ms` (default 0 derives the budget from the
+  rule; a positive value is a fixed budget in ms, used directly and not clamped), `--stq-cpu-share-factor` (0.75),
+  `--stq-cpu-share-min-ms` (12) and `--stq-cpu-share-max-ms` (50). The defaults were tuned on a Ryzen 9 9950X3D.
+  A slower CPU finishes the CPU take later, so lower `--stq-cpu-share-factor` or set `--stq-cpu-share-budget-ms` to
+  keep the CPU leg inside the routed GPU span. Speed measured here: [precision](../precision/deepseek41.md#stq-prompt-cpu-share).
 - Short prompts and chunk tails under 48 tokens run through batched decode windows beside the hot VRAM expert tier without
   lending it (`lends=0`), avoiding tier eviction and refill overhead on short multi-turn or agentic follow-ups.
 - The engine reads experts that neither a card nor the RAM tier holds from the pack file. On Linux it bypasses the OS

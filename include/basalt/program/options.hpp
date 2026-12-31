@@ -150,6 +150,10 @@ struct CommonOptions {
     bool reproducible = false;
     std::string spec_oracle;
     int draft_experts = model::flag_default::draft_experts;   ///< --draft-experts N: the drafter's routed experts each stage keeps (0: all)
+    int stq_cpu_share_budget_ms = model::flag_default::stq_cpu_share_budget_ms;   ///< --stq-cpu-share-budget-ms: fixed routed STQ CPU-share budget in ms (0: derive from the rule)
+    double stq_cpu_share_factor = model::flag_default::stq_cpu_share_factor;      ///< --stq-cpu-share-factor: fraction of the measured routed GPU-span EMA
+    int stq_cpu_share_min_ms = model::flag_default::stq_cpu_share_min_ms;         ///< --stq-cpu-share-min-ms: lower clamp of the derived budget
+    int stq_cpu_share_max_ms = model::flag_default::stq_cpu_share_max_ms;         ///< --stq-cpu-share-max-ms: upper clamp of the derived budget
     int drafter_device = model::flag_default::diag_drafter_gpu;   ///< --diag-drafter-gpu N: the CUDA device it runs on (-1: the main card)
     bool diag_teacher = false;         ///< --diag-teacher: --spec-oracle's tokens go on whatever the picks
     bool diag_tier_frozen = false;     ///< --diag-tier-frozen: the VRAM tier keeps what it holds

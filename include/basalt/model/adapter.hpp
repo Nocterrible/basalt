@@ -133,6 +133,10 @@ struct LoadRequest {
     int drafter_device = -1;          ///< diagnostic: the CUDA device it runs on (-1: the main card)
     std::string profile_dir;          ///< the engine's data/profiles, where a model finds the files its name keys
     int draft_experts = 32;           ///< the drafter's routed experts each stage keeps (0: all)
+    int stq_cpu_share_budget_ms = 0;  ///< --stq-cpu-share-budget-ms: fixed routed STQ CPU-share budget in ms (0: derive from the rule)
+    double stq_cpu_share_factor = 0.75;  ///< --stq-cpu-share-factor: fraction of the measured routed GPU-span EMA
+    int stq_cpu_share_min_ms = 12;    ///< --stq-cpu-share-min-ms: lower clamp of the derived budget
+    int stq_cpu_share_max_ms = 50;    ///< --stq-cpu-share-max-ms: upper clamp of the derived budget
     bool diag_tier_frozen = false;    ///< diagnostic: the VRAM tier keeps what it holds, no bus copy and no promotion
     std::vector<basalt::adapter::Named> adapters;   ///< --adapter, by name (none: nothing of them is allocated, launched or logged)
     bool kv_host_vmm = false;         ///< --kv-resident host|auto: back elastic KV cells with NVIDIA host NUMA VMM instead of VRAM
