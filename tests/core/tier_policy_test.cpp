@@ -973,14 +973,20 @@ int main() {
             if (F == 0.5f)
                 for (const int np : {0, 1, 2, 3, 4, 6})
                     for (const int nf : {0, 1, 2, 4}) CHECK(fixed_bus_count(np, nf, B) == bus_count(np, nf));
-            // sub-1.0 F within the adaptive clamp band (B in [0.15, 0.95]): same as adaptive_bus_count except for its
-            // one-probe floor, which a frozen share drops
+            // sub-1.0 F within the adaptive clamp band (B in [0.15, 0.95]): same as adaptive_bus_count except for
+            // the adaptive path's observation gates, which a frozen share drops: its one-probe floor (m >= 2) and
+            // its lone-miss gate (a lone pinned miss stays on the CPU in the adaptive path until B reaches kBusShareSingle).
             if (F == 0.25f || F == 0.5f || F == 0.75f) {
                 for (const int np : {0, 1, 2, 3, 4, 6})
                     for (const int nf : {0, 1, 2, 4}) {
                         const int m = np + nf;
                         const bool probe_floor = (int) (m * B) == 0 && np > 0 && m >= 2;
-                        CHECK(fixed_bus_count(np, nf, B) == (probe_floor ? 0 : adaptive_bus_count(np, nf, B)));
+                        const bool lone_gate = m == 1 && np > 0 && B < kBusShareSingle;
+                        const int want = B > 0.55f ? (int) (m * B + 0.5f) : (int) (m * B);
+                        const int cpu = std::max(nf, m - want);
+                        const int raw = std::min(np, std::max(0, m - cpu));
+                        CHECK(fixed_bus_count(np, nf, B) == (probe_floor ? 0 : lone_gate ? raw : adaptive_bus_count(np, nf, B)));
+                        if (lone_gate) CHECK(adaptive_bus_count(np, nf, B) == 0);
                     }
             }
         }
