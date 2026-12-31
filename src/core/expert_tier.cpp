@@ -662,6 +662,21 @@ bool ExpertTier::finish_open(OpenProbe& p, core::policy::Homes homes, int ram_sl
     else
         pool_ = std::make_shared<kernels::cpu::ExpertPool>(
             kernels::cpu::start_pool_workers(s_.pool_workers, s_.pool_affinity_given, affinity), affinity);
+    // BASALT_EXP_POOL_CCD_WHOLE: whole-expert dispatch per L3 domain (CCD), the pool's experts pinned to their L3
+    // groups. Applied once (a shared pool's second tier finds it already grouped); off: nothing changes, no log.
+    if (s_.pool_whole_experts && pool_->workers() >= 2 && pool_->groups() == 0) {
+        const auto g = basalt::platform::cpu_l3_groups(/*respect_affinity=*/true);
+        if (g.size() >= 2 && pool_->split_by_groups(g)) {
+            pool_->set_whole_experts(true);
+            std::string wc;
+            const int G = (int) g.size(), W = pool_->workers();
+            for (int i = 0; i < G; ++i) wc += (i ? "+" : "") + std::to_string((W + G - 1 - i) / G);
+            basalt::log::info(s_.area.c_str(), "expert pool: whole-expert L3 dispatch ON, %d groups, workers %s", G, wc.c_str());
+        } else {
+            basalt::log::warn(s_.area.c_str(), "expert pool: whole-expert L3 dispatch requested but not engaged (%d L3 groups, %d workers)",
+                              (int) g.size(), pool_->workers());
+        }
+    }
 
     if (!load_ram(reads, err)) return false;
     // Only spans committed synchronously are already deducted from free RAM when the next stage sizes its tier.

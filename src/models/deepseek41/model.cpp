@@ -37,6 +37,8 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -283,6 +285,13 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     }
     s.pool_affinity = tiers_.pool_affinity;
     s.pool_affinity_given = tiers_.pool_affinity_given;
+    // BASALT_EXP_POOL_CCD_WHOLE: 1 / true / on = whole-expert L3-domain (CCD) dispatch in the CPU expert pool; unset
+    // or anything else off (today's path, byte for byte).
+    if (const char* v = std::getenv("BASALT_EXP_POOL_CCD_WHOLE")) {
+        std::string low(v);
+        for (char& c : low) c = (char) std::tolower((unsigned char) c);
+        s.pool_whole_experts = low == "1" || low == "true" || low == "on";
+    }
     // the profile ranks the 40 layers; a split card's tier holds a slice of them and takes its slice of the ranking
     s.expert_profile = tiers_.expert_profile;
     s.learn_profile = !tiers_.expert_profile_save.empty();

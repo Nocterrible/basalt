@@ -78,6 +78,9 @@ struct ExpertTierSpec {
     // tiers share ONE pool (the machine's worker budget once), so both cards' CPU shares take turns on the same
     // workers rather than each holding half of them idle. Default null: every other model starts its own pool, unchanged.
     std::shared_ptr<kernels::cpu::ExpertPool> shared_pool;
+    /// BASALT_EXP_POOL_CCD_WHOLE: the tier's CPU pool dispatches whole experts per L3 domain (split_by_groups +
+    /// set_whole_experts). Off by default: every other model and an unset env run the pool unchanged.
+    bool pool_whole_experts = false;
     std::string expert_profile;   ///< the routing order of the experts (empty: the file's own)
     bool learn_profile = false;    ///< count lookups independently of the map and victim policy
     /// When this tier covers only a slice of the model's layers (a `--gpu-mode split` card): the model's total MoE
