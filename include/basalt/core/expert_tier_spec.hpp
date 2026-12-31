@@ -81,6 +81,9 @@ struct ExpertTierSpec {
     /// BASALT_EXP_POOL_CCD_WHOLE: the tier's CPU pool dispatches whole experts per L3 domain (split_by_groups +
     /// set_whole_experts). Off by default: every other model and an unset env run the pool unchanged.
     bool pool_whole_experts = false;
+    /// BASALT_EXP_DECODE_CPU_SHARE F (0..1): F is the CPU share of the decode's pinned-miss split; the main card's
+    /// decode bus share is frozen at B = 1 - F. -1 (unset or invalid): the adaptive share as today.
+    float decode_cpu_share = -1.f;
     std::string expert_profile;   ///< the routing order of the experts (empty: the file's own)
     bool learn_profile = false;    ///< count lookups independently of the map and victim policy
     /// When this tier covers only a slice of the model's layers (a `--gpu-mode split` card): the model's total MoE

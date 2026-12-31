@@ -292,6 +292,19 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
         for (char& c : low) c = (char) std::tolower((unsigned char) c);
         s.pool_whole_experts = low == "1" || low == "true" || low == "on";
     }
+    // BASALT_EXP_DECODE_CPU_SHARE=F (0..1): the decode CPU share of the pinned-miss split, frozen (bus share 1 - F);
+    // unset/empty adaptive as today, invalid warns once and stays adaptive.
+    if (const char* v = std::getenv("BASALT_EXP_DECODE_CPU_SHARE")) {
+        if (*v) {
+            char* end = nullptr;
+            const double f = std::strtod(v, &end);
+            if (end != v && *end == '\0' && std::isfinite(f))
+                s.decode_cpu_share = (float) std::clamp(f, 0.0, 1.0);
+            else
+                basalt::log::warn(s.area.c_str(), "expert tier: BASALT_EXP_DECODE_CPU_SHARE=%s is not a number in [0,1]; "
+                                  "the decode CPU share stays adaptive", v);
+        }
+    }
     // the profile ranks the 40 layers; a split card's tier holds a slice of them and takes its slice of the ranking
     s.expert_profile = tiers_.expert_profile;
     s.learn_profile = !tiers_.expert_profile_save.empty();

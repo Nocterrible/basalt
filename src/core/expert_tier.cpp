@@ -38,7 +38,12 @@
 
 namespace basalt::core {
 
-ExpertTier::ExpertTier(ExpertTierSpec spec) : s_(std::move(spec)) {}
+ExpertTier::ExpertTier(ExpertTierSpec spec) : s_(std::move(spec)) {
+    decode_cpu_share_ = s_.decode_cpu_share;
+    if (decode_cpu_share_ >= 0.f)
+        basalt::log::info(s_.area.c_str(), "expert tier: decode CPU share fixed at %.2f (bus share %.2f)", decode_cpu_share_,
+                          1.f - decode_cpu_share_);
+}
 
 ExpertTier::~ExpertTier() {
     const core::OnDevice on(device_);
