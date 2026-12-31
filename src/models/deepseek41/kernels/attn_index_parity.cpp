@@ -573,7 +573,7 @@ void test_indexer_batch(Verdict& v) {
             v.expect(cb == cr && cnb == cnr, "indexer_batch cand_ids/cand_n bitwise equal to per-segment indexer_select");
             // not vacuous: the segments' positions and key buffers differ, so their results differ
             v.expect(nb[0] != nb[row0[1]] || ib[0] != ib[(size_t) row0[1] * kTopK], "ragged segments give different results");
-            v.expect(cnr[0] != cnr[row0[1]] || cand_r[(size_t) row0[1] * kMaxCandBlocks] != cand_r[0], "segment candidate lists differ");
+            v.expect(cnr[0] != cnr[row0[1]] || cr[(size_t) row0[1] * kMaxCandBlocks] != cr[0], "segment candidate lists differ");
         }
         std::printf("[fp8] indexer_batch %s (%d segs, R=%d): %s\n", names[m], kSegs, R, ids_ok ? "bitwise" : "DIFF");
     }
