@@ -688,6 +688,10 @@ private:
     /// [bus_regime] the bus's share of the misses (core::policy::kBusShare*): where the PCIe bus(es) and the CPU experts
     /// split a window, learned without a sync from finish_cpu's non-blocking query of fetch_ev_ (and peer fetch_ev_)
     std::atomic<float> bus_share_[core::policy::kBusRegimes] = {{core::policy::kBusShareInit}, {core::policy::kBusShareInit}};
+    /// BASALT_EXP_DECODE_CPU_SHARE F (0..1): >= 0 freezes the main card's decode bus share at 1 - F (host-only, set
+    /// once from the spec at attach): fetch_impl uses 1 - F directly (fixed_bus_count / cold_bus_split, no adaptive
+    /// clamp) and finish_cpu skips update_bus_share. < 0: the adaptive share, unchanged.
+    float decode_cpu_share_ = -1.f;
     /// [bus_regime] paired CPU+bus observations the share has learned from (the fast ramp's first kBusShareFastObs).
     std::atomic<uint32_t> bus_obs_[core::policy::kBusRegimes]{};
     /// Multi-miss layers that sent every miss over the bus, counted to re-probe the split every 32nd one.

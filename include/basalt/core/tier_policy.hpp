@@ -462,6 +462,19 @@ inline int adaptive_bus_count(int pinned, int file, float share) {
     return n < 0 ? 0 : n > pinned ? pinned : n;
 }
 
+/// adaptive_bus_count's rounding at a fixed share, with no [kBusShareMin, kBusShareMax] clamp: round to the nearest
+/// miss above the even split, floor at or below it; the CPU keeps every file-backed miss and the bus takes at most the
+/// pinned misses. The adaptive path's one-probe floor is dropped: a frozen share (BASALT_EXP_DECODE_CPU_SHARE) is
+/// never observed, so share 0 sends every pinned miss to the CPU and share 1 sends every pinned miss over the bus.
+inline int fixed_bus_count(int pinned, int file, float share) {
+    const float s = share <= 0.f ? 0.f : share >= 1.f ? 1.f : share;
+    const int m = pinned + file;
+    const int want_bus = s > 0.55f ? (int) ((float) m * s + 0.5f) : (int) ((float) m * s);
+    const int cpu = std::max(file, m - want_bus);
+    const int n = m - cpu;
+    return n < 0 ? 0 : n > pinned ? pinned : n;
+}
+
 struct BusSplit {
     int copies;
     bool observe;
