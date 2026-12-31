@@ -150,8 +150,9 @@ bool Session::init(std::string& err) {
 
 // One card's streams, events, decode rows, Engram pieces, graphs and layer state, on that card's device.
 bool Session::init_card(int card, std::string& err) {
-    // the layer's chain runs ahead of the mixes branch, one step below the attention's branches, which hold the chain
-    // up on the compressor's layers (graph nodes keep their stream's priority)
+    // the layer's chain runs ahead of the remaining branches (row_st_ and eng_st_, plus the attention branch), one
+    // step below the attention's branches, which hold the chain up on the compressor's layers (graph nodes keep
+    // their stream's priority)
     int least = 0, greatest = 0;
     if (cudaDeviceGetStreamPriorityRange(&least, &greatest) != cudaSuccess ||
         cudaStreamCreateWithPriority(&stream_, cudaStreamDefault, greatest < least ? greatest + 1 : greatest) != cudaSuccess) {
