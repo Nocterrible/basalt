@@ -384,8 +384,8 @@ private:
     // device current; without a split it does nothing at all.
     struct CardState {
         int dev = 0;
-        cudaStream_t stream = nullptr, mix_st = nullptr, row_st = nullptr, eng_st = nullptr;
-        cudaEvent_t mix_ev[4] = {}, row_ev[2] = {}, eng_go = nullptr, feat_ev = nullptr, feat_xfer_ev = nullptr;
+        cudaStream_t stream = nullptr, row_st = nullptr, eng_st = nullptr;
+        cudaEvent_t row_ev[2] = {}, eng_go = nullptr, feat_ev = nullptr, feat_xfer_ev = nullptr;
         std::vector<cudaEvent_t> eng_ev;
         float *x = nullptr, *x2 = nullptr, *cur = nullptr, *normed = nullptr, *attn_out = nullptr, *moe_out = nullptr,
               *sh_out = nullptr, *ffn_sum = nullptr, *coef_a = nullptr, *coef_f[2] = {nullptr, nullptr},
@@ -444,8 +444,6 @@ private:
     DrawnPack* h_drawn_ = nullptr;   // pinned staging for drawn drafts (per session, uploaded to head_ on sample stream)
     DrawnPack* d_drawn_ = nullptr;   // head_-card device copy of DrawnPack (freed with head_ allocs_)
     cudaStream_t stream_ = nullptr;
-    cudaStream_t mix_st_ = nullptr;   // the hyper-connection mixes, a branch of the head
-    cudaEvent_t mix_ev_[4] = {};      // its fork and join points: attention sublayer, FFN sublayer
     cudaStream_t row_st_ = nullptr;   // the routed experts' rows, a branch beside the router
     cudaEvent_t row_ev_[2] = {};      // its fork and join
     LayerOps* ops_ = nullptr;         // the layer state of the card that is current
