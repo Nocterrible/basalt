@@ -11,7 +11,7 @@ files:
   - docs/changes/20261231-1345-ds41-decode-isolate-desync-revert.md
 Doc: OPERATIONS / decode-batch-graphs
 ## What changed
-- Reverts the desync change (289bbd99b + eb6286e2a, per-(layer,R) cached CUDA graph for the batch post-attention span) on a bench-only branch: Session::batch_layers_range launches hc_post / hc_mixes(stream_) / hc_pre_rms_norm / row fork+stage_rows / route_tokens / stage_ids / shared_expert_window raw again, on top of the headfast code (no mix_st_ branch).
+- Reverts the desync change (289bbd99b + eb6286e2a, per-(layer,R) cached CUDA graph for the batch post-attention span) on the seat stack: Session::batch_layers_range launches hc_post / hc_mixes(stream_) / hc_pre_rms_norm / row fork+stage_rows / route_tokens / stage_ids / shared_expert_window raw again, on top of the headfast code (no mix_st_ branch).
 - Removes the batch_post_g_ graph slot vector (member, init_card assign, free_card destroy loop) and the post_attn lambda + post_graph gate.
 - Keeps the pre-existing headfast changes in the same span untouched.
 ## Doc impact
