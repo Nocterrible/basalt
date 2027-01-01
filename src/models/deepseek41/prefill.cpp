@@ -298,6 +298,16 @@ public:
         return true;
     }
 
+    void set_beside_no_share(bool on) override {
+        for (int c = 0; c < nc_; ++c)
+            if (cd_[c].ffn) cd_[c].ffn->set_beside_no_share(on);
+    }
+
+    void set_beside_read(bool on) override {
+        for (int c = 0; c < nc_; ++c)
+            if (cd_[c].ffn) cd_[c].ffn->set_beside_read(on);
+    }
+
     bool left_rows() const override { return left_rows_; }
 
     // The first ratio-1 layer when it is the last to own compressed rows and no Engram sits past it, else -1.

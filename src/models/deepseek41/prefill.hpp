@@ -49,6 +49,10 @@ public:
     }
     /// Closes any temporary split-mode PeerShare helpers so decode keeps 100% of VRAM.
     virtual void close_split_shares() {}
+    /// Beside short prompt chunk with the STQ CPU share forced off (BASALT_EXP_DS41_BESIDE_SHARE=0).
+    virtual void set_beside_no_share(bool on) { (void) on; }
+    /// A beside chunk is running; protect the layers whose GPU work is incomplete against placement moves.
+    virtual void set_beside_read(bool on) { (void) on; }
     /// Token capacity this workspace was allocated for.
     virtual int capacity() const = 0;
     /// Rebinds this workspace to another session's LayerOps and streams without reallocating device memory.

@@ -9,6 +9,7 @@ Session::~Session() {
         set_card(c);
         if (drafter_ && c == drafter_card_ && stream_) drafter_->after_staging(stream_);
         if (stream_) cudaStreamSynchronize(stream_);
+        if (beside_st_) cudaStreamSynchronize(beside_st_);
         if (eng_st_) cudaStreamSynchronize(eng_st_);
         if (row_st_) cudaStreamSynchronize(row_st_);
     }
@@ -62,6 +63,7 @@ void Session::free_card(int c) {
         if (e) cudaEventDestroy(e);
     if (row_st_) cudaStreamDestroy(row_st_);
     if (stream_) cudaStreamDestroy(stream_);
+    if (beside_st_) { cudaStreamDestroy(beside_st_); beside_st_ = nullptr; }
 }
 
 bool Session::init(std::string& err) {
@@ -154,8 +156,10 @@ bool Session::init_card(int card, std::string& err) {
     // step below the attention's branches, which hold the chain up on the compressor's layers (graph nodes keep
     // their stream's priority)
     int least = 0, greatest = 0;
+    // single-card only: split/peer sessions never use the beside stream (null stays)
     if (cudaDeviceGetStreamPriorityRange(&least, &greatest) != cudaSuccess ||
-        cudaStreamCreateWithPriority(&stream_, cudaStreamDefault, greatest < least ? greatest + 1 : greatest) != cudaSuccess) {
+        cudaStreamCreateWithPriority(&stream_, cudaStreamDefault, greatest < least ? greatest + 1 : greatest) != cudaSuccess ||
+        (nc_ == 1 && cudaStreamCreateWithPriority(&beside_st_, cudaStreamNonBlocking, least) != cudaSuccess)) {
         err = "cannot create a CUDA stream";
         return false;
     }

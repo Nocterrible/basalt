@@ -1,9 +1,28 @@
 // src/models/deepseek41/session_prompt.cpp - Session prompt prefill: chunks, images, embeddings, the prompt path open and close, and the feature taps.
 #include "models/deepseek41/session_internal.hpp"
 
+#include <chrono>
+#include <thread>
+
 namespace basalt::models::deepseek41 {
 
+namespace {
+// Beside: share ON by default; BASALT_EXP_DS41_BESIDE_SHARE=0 forces it OFF (bench arm).
+struct ShortShareGate {
+    std::shared_ptr<Prefill> p;
+    ShortShareGate(const std::shared_ptr<Prefill>& prefill, const model::PrefillRequest& r) {
+        if (prefill && core::ds41_beside_enabled() && r.n_tokens <= prefillp::kShortChunk &&
+            std::max(r.total_tokens, r.n_tokens) <= prefillp::kShortPrompt) {
+            p = prefill;
+            p->set_beside_no_share(core::ds41_beside_noshare());
+        }
+    }
+    ~ShortShareGate() { if (p) p->set_beside_no_share(false); }
+};
+}  // namespace
+
 model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
+    if (r.beside) return prefill_beside_chunk(r);
     if (!can_resume(r.pos, r.pos + r.n_tokens + std::max<int64_t>(r.rows_after, 0))) return {model::Status::Error, kSkippedRows};
     sync_rewind(r.pos);
     settle_tier();
@@ -100,10 +119,19 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
                 first_reads_ = prefill_detail::EngramReads{};
                 first_reads_issued = false;
             }
+            ShortShareGate share_gate(prefill_, r);
             tap_features();
             kv_valid_ = std::min(kv_valid_, r.pos);
             if (!prefill_->run(r.tokens, batched, r.pos, r.rows_after, hist_, err, r, r.next_tokens, r.next_n))
                 return prompt_failed(err);
+            if (core::ds41_beside_enabled() && core::ds41_beside_freeze_arm() && r.n_tokens <= prefillp::kShortChunk &&
+                std::max(r.total_tokens, r.n_tokens) <= prefillp::kShortPrompt) {
+                static std::atomic<bool> af{false};
+                if (!af.exchange(true)) {
+                    core::beside_freeze().fetch_add(1, std::memory_order_acq_rel);
+                    basalt::log::info("basalt deepseek41", "beside: B0_frozen latch armed (placement freeze held for the process)");
+                }
+            }
             kv_valid_ = (int64_t) hist_.size();
             if (prefill_->left_rows()) whole_from_ = prefillp::whole_from(r.pos + r.n_tokens + r.rows_after, kWindow);
             if (!r.more) {
@@ -125,6 +153,108 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         }
     }
     return {};
+}
+
+// Beside short-read path (default ON; BASALT_DS41_BESIDE=0 disables): one short prompt chunk beside the other
+// sessions' decode windows (P-A1, ledger 4040). Short-workspace regime only: chunk <= kShortChunk tokens of a read
+// <= kShortPrompt tokens, one card, no pictures; anything else is Refused (the scheduler's existing Refused/BWAIT
+// path). The SERVING thread drains pending tier copies in beside_service() at a round boundary; the chunk then
+// protects only the layers whose GPU work is incomplete (the per-layer reader protection in routed()), cleared here
+// only after prefill_->run returned (chunk() ends with cudaStreamSynchronize on the chunk stream).
+model::Result Session::prefill_beside_chunk(const model::PrefillRequest& r) {
+    if (!core::ds41_beside_enabled() || nc_ != 1 || split_ || peer_ || r.n_tokens > prefillp::kShortChunk ||
+        std::max(r.total_tokens, r.n_tokens) > prefillp::kShortPrompt || r.n_images > 0 || beside_st_ == nullptr)
+        return {model::Status::Refused, "deepseek41: beside reads short single-card text chunks only"};
+    if (!can_resume(r.pos, r.pos + r.n_tokens + std::max<int64_t>(r.rows_after, 0))) return {model::Status::Error, kSkippedRows};
+    const int plan_tokens = prefillp::plan_chunk_tokens(0, r.total_tokens, r.n_tokens, r.more);
+    if (plan_tokens > prefillp::kShortPrompt || (prefill_ && !short_prompt_))
+        return {model::Status::Refused, "deepseek41: beside needs the short prompt workspace"};
+    core::OnDevice here(cs_[0].dev);
+    sync_rewind(r.pos);
+    beside_phase_.store(1, std::memory_order_release);   // ask the serving thread to arm
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    while (beside_phase_.load(std::memory_order_acquire) != 2) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            // clear the state this request set: 1 (still waiting), 3 (serving thread mid-arm), or 2 (armed between
+            // the deadline load and the CASes below)
+            int expect = 1;
+            if (!beside_phase_.compare_exchange_strong(expect, 0, std::memory_order_acq_rel)) {
+                expect = 3;
+                if (!beside_phase_.compare_exchange_strong(expect, 0, std::memory_order_acq_rel)) {
+                    expect = 2;
+                    beside_phase_.compare_exchange_strong(expect, 0, std::memory_order_acq_rel);
+                }
+            }
+            return {model::Status::Refused, "deepseek41: beside: serving thread did not arm the freeze"};
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    struct Disarm {
+        Session* s;
+        ~Disarm() { s->beside_phase_.store(0, std::memory_order_release); }
+    } disarm{this};
+    in_prompt_ = r.more;
+    reopen_plan_ = 0;
+    open_prompt_path(plan_tokens);   // short plan: sets short_prompt_ = true
+    if (!short_prompt_) return {model::Status::Refused, "deepseek41: beside needs the short prompt workspace"};
+    std::string err;
+    if (!prefill_ && !make_prefill_fit(plan_tokens, err)) {
+        err.clear();
+        return {model::Status::Refused, "deepseek41: beside: no short prompt workspace"};
+    }
+    LayerOps* ops_a[2] = {op_[0].get(), op_[1].get()};
+    void* bst[2] = {beside_st_, beside_st_};
+    if (!prefill_->rebind(ops_a, bst, err)) {
+        if (err.empty()) err = "deepseek41: beside: cannot bind the beside stream";
+        return prompt_failed(err);
+    }
+    const bool share = !core::ds41_beside_noshare();
+    struct ShareReset {
+        std::shared_ptr<Prefill> p;
+        ~ShareReset() { if (p) p->set_beside_no_share(false); }
+    } sreset{prefill_};
+    prefill_->set_beside_no_share(!share);
+    struct ReadScope {
+        std::shared_ptr<Prefill> p;
+        Session* s;
+        ~ReadScope() {
+            if (p) p->set_beside_read(false);
+            std::string ce;
+            for (int c = 0; c < s->nc_; ++c)
+                if (s->op_[(size_t) c])
+                    if (core::ExpertTier* t = s->op_[(size_t) c]->expert_tier(ce)) t->clear_read_layers();
+        }
+    } rscope{prefill_, this};
+    prefill_->set_beside_read(true);
+    kv_valid_ = std::min(kv_valid_, r.pos);
+    basalt::log::info("basalt deepseek41", "beside: chunk of %d tokens at %lld on the beside stream (share %s)",
+                      r.n_tokens, (long long) r.pos, share ? "on" : "off");
+    if (!prefill_->run(r.tokens, r.n_tokens, r.pos, r.rows_after, hist_, err, r, r.next_tokens, r.next_n))
+        return prompt_failed(err);
+    {
+        void* back[2] = {stream_on(0), stream_on(head_)};
+        std::string rerr;
+        if (!prefill_->rebind(ops_a, back, rerr)) return prompt_failed(rerr.empty() ? "deepseek41: beside: cannot restore the prompt streams" : rerr);
+    }
+    kv_valid_ = (int64_t) hist_.size();
+    if (prefill_->left_rows()) whole_from_ = prefillp::whole_from(r.pos + r.n_tokens + r.rows_after, kWindow);
+    if (!r.more) close_prompt_path();   // short branch: keeps the workspace, no tier reclaim (one card: peer reduce inert)
+    return {};
+}
+
+// Serving thread, read_beside loop turn (session_request_read.cpp): a round boundary. Drain every copy the tier
+// claimed before the chunk (ExpertTier::settle -> land_all syncs its streams and applies pending_), then release the
+// worker to start its first locate (the chunk's own per-layer reader protection then guards its layers).
+// Invariant: state 2 is written only by the serving thread after a successful 1->3->settle->2 handshake belonging to
+// the waiting worker; a worker timeout CAS-clears 1/3->0 (and a just-armed 2->0) and the serving thread's CAS(3->2)
+// then fails - no stale 2 survives an abandoned wait.
+void Session::beside_service() {
+    if (beside_phase_.load(std::memory_order_acquire) != 1) return;
+    int expect = 1;
+    if (!beside_phase_.compare_exchange_strong(expect, 3, std::memory_order_acq_rel)) return;
+    settle_tier();
+    int armed = 3;
+    (void) beside_phase_.compare_exchange_strong(armed, 2, std::memory_order_acq_rel);
 }
 
 model::Result Session::prepare() {

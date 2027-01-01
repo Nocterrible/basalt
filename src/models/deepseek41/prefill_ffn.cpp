@@ -554,6 +554,11 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     }
     const int buf = il & 1;
     if (!stage_ok(cudaEventSynchronize(h_done_[buf]), err)) return false;
+    if (beside_read_ && tier_ && il >= tier_lo_) {   // beside: layer il-2 is proven GPU-complete; protect il-1..il, release <= il-2
+        const int tl = il - tier_lo_;
+        tier_->begin_read_layer(tl);
+        if (tl >= 2) tier_->end_read_through(tl - 2);
+    }
     if (layer_is_exl3(el)) sample_share_span(buf);
     if (layer_is_exl3(el)) {
         ahead_primed_ = false;

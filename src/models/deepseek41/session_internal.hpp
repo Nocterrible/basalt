@@ -4,6 +4,7 @@
 // collapse, router, routed and shared experts, expansion. Prefill runs the same path token by token.
 #pragma once
 
+#include "basalt/core/beside_freeze.hpp"
 #include "basalt/core/cuda_error.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -45,6 +46,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -233,7 +235,15 @@ public:
     // RAM experts twice as often while still honouring BYIELD boundaries.
     int prefill_window_rows() const override { return prefillp::kGridChunk; }
     int prefill_alone_rows() const override { return prefillp::kHomeChunk; }
-    int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
+    int prefill_beside_rows() const override {
+        if (!core::ds41_beside_enabled() || nc_ != 1 || split_ || peer_) return std::numeric_limits<int>::max();
+        return (read_rows_ > prefillp::kStepPrompt && read_rows_ <= prefillp::kShortChunk) ? 1 : std::numeric_limits<int>::max();
+    }
+    // beside (P-A1 rule 4040): priorities alone; the beside chunk is never credit-paced
+    bool prefill_beside_paced() const override { return false; }
+    // serving thread (read_beside loop turn): drain pending tier copies, arm the placement freeze, release the worker
+    void beside_service() override;
+    void prefill_read_rows(int64_t rows) override { read_rows_ = rows; }
 
     // ---- batch windows (docs/architecture/batching.md): several sessions' windows in one pass through the weights, on this
     // session's scratch and stream. Each conversation keeps its caches, window ring and compressor state (its layer ops),
@@ -280,6 +290,7 @@ private:
     int64_t saved_lookups_ = 0;
     // session_prompt.cpp
     bool make_prefill_fit(int tokens, std::string& err);
+    model::Result prefill_beside_chunk(const model::PrefillRequest& r);
     uint64_t prefill_lend_bytes(int tokens) const;
     void lend_tiers(uint64_t need_bytes = 0);
     bool ensure_positions(int64_t positions, std::string& err);
@@ -447,6 +458,7 @@ private:
     cudaStream_t stream_ = nullptr;
     cudaStream_t row_st_ = nullptr;   // the routed experts' rows, a branch beside the router
     cudaEvent_t row_ev_[2] = {};      // its fork and join
+    cudaStream_t beside_st_ = nullptr;   // beside: the beside chunk's stream, lowest priority
     LayerOps* ops_ = nullptr;         // the layer state of the card that is current
     std::unique_ptr<LayerOps> op_[2]; // one per card, bound to its device and tier
     int nc_ = 1;                      // the cards the run divides its layers over
@@ -464,6 +476,11 @@ private:
     bool short_prompt_ = false;   // prefill_ is a short read's and stays between reads
     bool in_prompt_ = false;      // a multi-chunk prompt is in flight (more chunks follow)
     int reopen_plan_ = 0;         // a read closed between its chunks for the windows: the tokens its path was planned for
+    int64_t read_rows_ = 0;   // prefill_read_rows: rows left to read in the part being planned
+    std::atomic<int> beside_phase_{0};   // 0 idle, 1 worker wants the freeze armed, 3 serving thread arming, 2 armed, (back to 0 on disarm)
+    // Invariant: state 2 is written only by the serving thread after a successful 1->3->settle->2 handshake belonging to
+    // the waiting worker; a worker timeout CAS-clears 1/3->0 and the serving thread's CAS(3->2) then fails - no stale 2
+    // survives an abandoned wait.
     std::unique_ptr<VisionEncoder> vis_;
     int vis_merge_ = 3, vis_min_pixels_ = 0;
     bool vis_borrowed_ = false;

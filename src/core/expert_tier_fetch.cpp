@@ -2,6 +2,7 @@
 // and per-layer PCIe fetches.
 #include "basalt/core/expert_tier.hpp"
 
+#include "basalt/core/beside_freeze.hpp"
 #include "basalt/log.hpp"
 
 #include <algorithm>
@@ -86,6 +87,8 @@ int32_t ExpertTier::oldest_slot(int layer, bool homes_too, uint64_t& best, uint6
 
 int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, cudaStream_t stream, bool homes_too, bool whole,
                           bool later, uint64_t recent_span) {
+    std::lock_guard<std::recursive_mutex> lk(place_mu_);
+    if (read_protected(layer)) { ++dropped_; return -1; }
     if (tier_failed_ || ram_in_flight(layer, e)) return -1;
     const bool need_stage = !cuda_pinned(layer);
     if (claims_ >= claim_cap_ || free_events_.empty() || (need_stage && free_stage_.empty())) {
@@ -346,7 +349,7 @@ int ExpertTier::fetch_rows(int layer, Lookup& lk, const int* start, const std::v
 int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* start, const std::vector<int>* warm) {
     fetch_active_.store(false, std::memory_order_relaxed);   // an early return leaves no stale fetch for finish_cpu to observe
     fetch_scratch_used_ = false;
-    if (s_.diag_tier_frozen) return 0;
+    if (s_.diag_tier_frozen || basalt::core::beside_frozen()) return 0;
     if (direct_vram_ssd_) return fetch_direct_ssd(layer, lk, use, start);
     const bool spilling = reads_.is_open();
     const bool use_scratch = fetch_scratch_ != nullptr && fetch_scratch_banks_ > 0 && fetch_scratch_bank_bytes_ > 0;
@@ -585,6 +588,31 @@ void ExpertTier::release_fetch(cudaStream_t main) {
         if (!fetch_scratch_released_[bank] && cudaStreamSynchronize(main) != cudaSuccess) tier_failed_ = true;
     }
     if (fetch_scratch_banks_ > 1) fetch_scratch_bank_ ^= 1;
+}
+
+// Beside-chunk reader protection: a prompt chunk's layers whose GPU work is not complete deny placement
+// claims; everything else promotes/fetches normally.
+bool ExpertTier::read_protected(int layer) const {
+    std::lock_guard<std::recursive_mutex> lk(place_mu_);
+    return read_lo_ >= 0 && layer >= read_lo_ && layer <= read_hi_;
+}
+
+void ExpertTier::begin_read_layer(int layer) {
+    std::lock_guard<std::recursive_mutex> lk(place_mu_);
+    land(layer);   // drain/land that layer's pending copies before it becomes protected (recursive lock)
+    read_lo_ = read_lo_ < 0 ? std::max(0, layer - 1) : std::max(read_lo_, layer - 1);
+    read_hi_ = std::max(read_hi_, layer);
+}
+
+void ExpertTier::end_read_through(int layer) {
+    std::lock_guard<std::recursive_mutex> lk(place_mu_);
+    if (read_lo_ >= 0 && layer + 1 > read_lo_) read_lo_ = layer + 1;
+    if (read_lo_ > read_hi_) read_lo_ = read_hi_ = -1;
+}
+
+void ExpertTier::clear_read_layers() {
+    std::lock_guard<std::recursive_mutex> lk(place_mu_);
+    read_lo_ = read_hi_ = -1;
 }
 
 }  // namespace basalt::core

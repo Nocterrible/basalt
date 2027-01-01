@@ -6,6 +6,7 @@
 #include "basalt/program/options.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/beside_freeze.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/log.hpp"
@@ -82,8 +83,17 @@ public:
     int max_slots() const override { return kMaxRows; }   // one row each of a batch window
     // the compressed caches always back from each card's pool (--kv-pool full|N holds a floor of it)
     bool pooled_slots(const program::CommonOptions&) const override { return true; }
-    // a prompt reads on the serving thread with the windows between its chunks (Session::prefill_beside_rows)
-    bool reads_beside(const program::CommonOptions&) const override { return false; }
+    // beside short-read path (default ON; BASALT_DS41_BESIDE=0 disables): a prompt reads beside decode windows
+    bool reads_beside(const program::CommonOptions&) const override {
+        const bool on = basalt::core::ds41_beside_enabled();
+        static const bool logged = [on] {
+            if (on) basalt::log::info("basalt deepseek41", "beside: ON by default (BASALT_DS41_BESIDE=0 disables)");
+            else basalt::log::info("basalt deepseek41", "beside: OFF (BASALT_DS41_BESIDE=0)");
+            return true;
+        }();
+        (void) logged;
+        return on;
+    }
     program::GpuModes gpu_modes() const override { return {kMaxSecondCards + 1, 2, 0, true}; }   // peer/split; peer_ada: prefill_ffn.cu builds for sm_89
     void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& out) const override { DsModel::plan_memory(ask, out); }
 

@@ -176,6 +176,11 @@ bool ExpertTier::read_misses(int layer, const int32_t* ids, int k, bool* reading
         err = s_.name + ": shared RAM expert tier invariant broken (file refill reached with complete RAM backing)";
         return false;
     }
+    std::lock_guard<std::recursive_mutex> lk(place_mu_);
+    if (read_protected(layer)) {   // beside: a beside chunk reads this layer; deny victim picks here
+        for (int i = 0; i < k; ++i) reading[i] = false;
+        return true;
+    }
     if (!finish_reads(err)) return false;
     const size_t base = (size_t) layer * n_expert_;
     const std::vector<uint64_t>& used = visit_reads_ ? visited_ : stamp_;

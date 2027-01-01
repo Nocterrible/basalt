@@ -273,6 +273,9 @@ public:
     /// The position the next chunks read from (what the slot holds past it is replaced) and whether the request brings
     /// pictures: told before the read is planned.
     virtual void prefill_from(int64_t pos, bool pictures) { (void) pos; (void) pictures; }
+    /// Rows left to read in the part the server is about to plan (read_to's n - 1 - at), told right after prefill_from:
+    /// lets a model gate beside eligibility on the read's span (the engine's own span check stays in prefill_chunk).
+    virtual void prefill_read_rows(int64_t rows) { (void) rows; }
     /// Whether a chunk read beside the windows is paced by the step budget (model/beside.hpp). false: the rounds run as
     /// soon as they are ready and the chunk is never held, the card's stream priorities sharing it between them.
     virtual bool prefill_beside_paced() const { return true; }

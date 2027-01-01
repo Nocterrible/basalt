@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -249,6 +250,12 @@ public:
 
     /// The copies under way land: every expert is in its place. A prompt reads the places, so it comes first.
     void settle(bool drain_restore = true);
+    /// Beside-chunk reader protection: protect [layer-1, layer] after landing that layer's pending copies;
+    /// claim() is denied for any protected layer. end_read_through(layer) releases layers <= layer.
+    void begin_read_layer(int layer);
+    void end_read_through(int layer);
+    void clear_read_layers();
+    bool read_protected(int layer) const;
     /// Resident sources without stamping or promoting. All null for a file-only expert.
     struct Source {
         const uint8_t* dev = nullptr;
@@ -655,6 +662,8 @@ private:
     uint64_t lent_bytes_ = 0;              ///< the arena's mapped tail on loan as scratch
     int64_t lent_per_layer_ = 0;            ///< base slots given up by lend_all(), 0 when none
     int64_t planned_per_layer_ = 0;         ///< the base slots a reclaim opens again when they fit (the largest lent)
+    mutable std::recursive_mutex place_mu_;   ///< beside: serializes beside-chunk reader protection with placement moves
+    int read_lo_ = -1, read_hi_ = -1;         ///< protected layer range [read_lo_, read_hi_], guarded by place_mu_ (empty when lo > hi or lo < 0)
     std::vector<int32_t> res_;              ///< [layer * n_expert + e] VRAM slot or -1
     std::vector<uint64_t> stamp_;           ///< [layer * n_expert + e] last use
     std::vector<uint16_t> looks_;           ///< [layer * n_expert + e] decayed lookup counts shared by RAM and VRAM

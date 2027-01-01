@@ -129,6 +129,8 @@ public:
     bool dense_rows(const void* w, int type, int rows, int cols, const float* x, int T, float* out, void* stream) override;
     void detach() override;
     bool rebind(LayerOps& ops, std::string& err) override;
+    void set_beside_no_share(bool on) override { beside_no_share_ = on; }
+    void set_beside_read(bool on) override { beside_read_ = on; }
 private:
     friend struct PromptShared;   // adapter_parity.cpp
     // prefill_ffn_stq.cpp
@@ -316,6 +318,8 @@ private:
     double share_gpu_s_ = 0.0;   // 0.6-alpha EMA of the routed GPU span, seconds
     basalt::prefill::mmq::Context ctx_;
     bool has_stq_ = false, all_stq_ = false;
+    bool beside_no_share_ = false;           ///< beside: STQ CPU share forced off for this short prompt chunk
+    bool beside_read_ = false;   ///< beside: a beside chunk is running; protect the layers whose GPU work is incomplete
     cublasHandle_t blas_ = nullptr;
     cudaStream_t dq_st_ = nullptr;
     uint16_t *dq_gu_[2] = {nullptr, nullptr}, *dq_dn_[2] = {nullptr, nullptr};

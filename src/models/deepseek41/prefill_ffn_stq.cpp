@@ -159,7 +159,7 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, bool x_pre_staged
     int64_t cpu_at = 0;
     std::thread cpu_thread;
     struct CpuJoin { std::thread* t = nullptr; ~CpuJoin() { if (t && t->joinable()) t->join(); } } cpu_guard;
-    if (tier_ && !sp && T >= 128 && m_.prompt_host().share_rows == prefillp::kCpuShareRows &&
+    if (!beside_no_share_ && tier_ && !sp && T >= 128 && m_.prompt_host().share_rows == prefillp::kCpuShareRows &&
         prefillp::stq_cpu_share_allowed(m_.cards(), tier_->peer() != nullptr, m_.tiers().reproducible,
                                         m_.tiers().pool_workers)) {
         if (!wait_cpu_rows(err)) return false;

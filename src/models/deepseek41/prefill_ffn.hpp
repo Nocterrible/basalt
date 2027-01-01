@@ -92,6 +92,10 @@ public:
     virtual void detach() = 0;
     /// Rebinds to another session's LayerOps without reallocating GPU workspaces.
     virtual bool rebind(LayerOps& ops, std::string& err) = 0;
+    /// Beside short prompt chunk with the STQ CPU share forced off (Option A port config, BASALT_EXP_DS41_BESIDE_SHARE=0).
+    virtual void set_beside_no_share(bool on) { (void) on; }
+    /// A beside chunk is running; protect the layers whose GPU work is incomplete against placement moves.
+    virtual void set_beside_read(bool on) { (void) on; }
 };
 
 /// FFN built over `ops`' expert tier (layer_ops.hpp). With gpu-mode split, `card` says which card's layers it runs: its

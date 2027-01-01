@@ -2,6 +2,7 @@
 // and promotion eligibility checks.
 #include "basalt/core/expert_tier.hpp"
 
+#include "basalt/core/beside_freeze.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/profile_learning.hpp"
 #include "basalt/log.hpp"
@@ -149,7 +150,7 @@ void ExpertTier::close_promo_stage() {
 }
 
 void ExpertTier::promote(int layer, const Lookup& lk) {
-    if (s_.diag_tier_frozen) return;
+    if (s_.diag_tier_frozen || basalt::core::beside_frozen()) return;
     const bool pin_ok = cuda_pinned(layer);
     if (!pin_ok && promo_stage_ == nullptr) return;
     for (int i = 0; i < lk.k; ++i) {
