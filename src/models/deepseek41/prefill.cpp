@@ -10,6 +10,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/progress.hpp"
+#include "basalt/core/cuda_handoff_sync.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/platform/clock.hpp"
@@ -480,7 +481,11 @@ private:
         for (int c = 0; c < nc_; ++c) {
             if (!st_[c]) continue;
             core::OnDevice here(dev_[c]);
-            cudaStreamSynchronize(st_[c]);
+            std::string e;
+            if (!core::sync_stream_for_handoff(st_[c], "basalt deepseek41", "sync_streams", e)) {
+                err_ = e;
+                basalt::log::error("basalt deepseek41", "%s", e.c_str());
+            }
         }
     }
 

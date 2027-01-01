@@ -38,6 +38,11 @@ add_executable(capture_or_direct_test tests/core/capture_or_direct_test.cpp)
 target_link_libraries(capture_or_direct_test PRIVATE core ${_gpu_runtime_target})
 basalt_embed_manifest(capture_or_direct_test)
 basalt_cpu_test(NAME capture_or_direct_test COMMAND capture_or_direct_test)
+# capture-aware handoff sync helpers on a real CUDA device: skip a stream another thread is capturing, no sticky 900.
+add_executable(handoff_sync_test tests/models/deepseek41/handoff_sync_test.cpp)
+target_link_libraries(handoff_sync_test PRIVATE core ${_gpu_runtime_target} warnings Threads::Threads)
+basalt_embed_manifest(handoff_sync_test)
+basalt_gpu_test(NAME handoff_sync_test COMMAND handoff_sync_test)
 
 # masked and biased redraws use disjoint Philox counters (CPU only).
 add_executable(redraw_counter_test tests/core/redraw_counter_test.cpp)

@@ -1,5 +1,6 @@
 // src/models/deepseek41/session_prompt.cpp - Session prompt prefill: chunks, images, embeddings, the prompt path open and close, and the feature taps.
 #include "models/deepseek41/session_internal.hpp"
+#include "basalt/core/cuda_handoff_sync.hpp"
 
 #include <chrono>
 #include <thread>
@@ -646,7 +647,9 @@ void Session::detach_short_prompt() {
     if (!short_prompt_ && (!prefill_ || prefill_ != m_.shared_prefill())) return;
     for (int c = 0; c < nc_; ++c) {
         core::OnDevice here(cs_[(size_t) c].dev);
-        cudaStreamSynchronize(stream_on(c));
+        std::string e;
+        if (!core::sync_stream_for_handoff(stream_on(c), "basalt deepseek41", "detach_short_prompt", e))
+            basalt::log::warn("basalt deepseek41", "%s", e.c_str());
     }
     if (prefill_) prefill_->detach();
     prefill_.reset();
