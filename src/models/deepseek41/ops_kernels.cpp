@@ -3,6 +3,7 @@
 #include "basalt/adapter/apply.hpp"
 #include "basalt/core/alloc_granule.hpp"
 #include "basalt/core/vmm.hpp"
+#include "basalt/core/cuda_handoff_sync.hpp"
 
 namespace basalt::models::deepseek41 {
 
@@ -390,7 +391,8 @@ bool KernelOps::stage_token(int64_t pos, int T, void* stream, std::string& err) 
         // closes after a short read
         lent_here_ = false;
         std::string e;
-        cudaDeviceSynchronize();
+        std::string se;
+        if (!core::sync_device_for_handoff("basalt deepseek41", "stage_token", se)) { err = se; return false; }
         if (!tier_->reclaim(e)) basalt::log::warn("basalt deepseek41", "VRAM expert tier stays closed: %s", e.c_str());
         tier_->grow();
     }
@@ -469,13 +471,15 @@ bool KernelOps::ensure_positions(int64_t positions, std::string& err) {
             return true;
         }
         if (attempt == 0 && tier_) {
-            cudaDeviceSynchronize();
+            std::string se;
+            if (!core::sync_device_for_handoff("basalt deepseek41", "ensure_positions", se)) { err = se; return false; }
             tier_->shrink();
             continue;
         }
         if (attempt == 1 && tier_ && tier_->partial_lend() && need > 0) {
             const int64_t before = tier_->slots();
-            cudaDeviceSynchronize();
+            std::string se;
+            if (!core::sync_device_for_handoff("basalt deepseek41", "ensure_positions", se)) { err = se; return false; }
             if (tier_->lend(need)) {
                 if (tier_->slots() < before) {
                     lent_here_ = true;
@@ -487,7 +491,8 @@ bool KernelOps::ensure_positions(int64_t positions, std::string& err) {
         }
         if (attempt <= 2 && tier_) {
             const int64_t before = tier_->slots();
-            cudaDeviceSynchronize();
+            std::string se;
+            if (!core::sync_device_for_handoff("basalt deepseek41", "ensure_positions", se)) { err = se; return false; }
             tier_->lend_all();
             if (tier_->slots() < before) {   // a prompt path that lent the tier on purpose keeps it
                 lent_here_ = true;

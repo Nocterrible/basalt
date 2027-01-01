@@ -8,6 +8,7 @@
 
 #include "basalt/adapter/apply.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/core/cuda_handoff_sync.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
@@ -74,7 +75,11 @@ public:
     ~Impl() override {
         core::OnDevice g(dev_);
         if (pos_copied_) {
-            if (pos_live_) cudaEventSynchronize(pos_copied_);
+            if (pos_live_) {
+                std::string e;
+                if (!core::sync_event_for_handoff(pos_copied_, "basalt deepseek41", "attn_batch::~Impl", e))
+                    basalt::log::warn("basalt deepseek41", "%s", e.c_str());
+            }
             cudaEventDestroy(pos_copied_);
         }
         if (h_pos_) cudaFreeHost(h_pos_);
@@ -201,7 +206,9 @@ public:
     void detach() override {
         core::OnDevice g(dev_);
         if (pos_live_) {
-            cudaEventSynchronize(pos_copied_);
+            std::string e;
+            if (!core::sync_event_for_handoff(pos_copied_, "basalt deepseek41", "attn_batch::detach", e))
+                basalt::log::warn("basalt deepseek41", "%s", e.c_str());
             pos_live_ = false;
         }
         c_ = {};
@@ -222,7 +229,15 @@ private:
 
     // positions, window bounds and visible compressed rows of the whole chunk
     void upload_positions(int64_t pos0, int T, cudaStream_t st) {
-        if (pos_live_) cudaEventSynchronize(pos_copied_);
+        if (pos_live_) {
+            const cudaError_t we = cudaStreamWaitEvent(st, pos_copied_, 0);
+            if (we == cudaErrorStreamCaptureUnsupported) {
+                (void) cudaGetLastError();
+                basalt::log::warn("basalt deepseek41", "handoff sync skipped on a capturing stream (attn_batch::upload_positions)");
+            } else if (we != cudaSuccess) {
+                basalt::log::warn("basalt deepseek41", "upload_positions: stream wait failed: %s", core::cuda_error_text(we).c_str());
+            }
+        }
         int32_t* pos = h_pos_;
         int32_t* start = pos + T;
         int32_t* n = start + T;
