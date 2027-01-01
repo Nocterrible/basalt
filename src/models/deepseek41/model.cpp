@@ -38,8 +38,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <cctype>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -56,11 +54,6 @@ constexpr int kClaimsPerRow = 128;
 constexpr int kVictimHalfLife = 256;
 // how many more lookups an admitted miss needs over its victim before promoting (core::ExpertTierSpec::admit_margin)
 constexpr int kAdmitMargin = 2;
-// Decode CPU share of the pinned-miss split (bus share 1 - this): the sweep optimum on this box (2026-12-31 :18033
-// window, 90 GiB live config, N=8 harness, RTX PRO 6000 + Ryzen 9950X3D: S50 54.67 ms verify vs adaptive 58.56 vs
-// control 63.09; S0 74.50, S25 64.08, S75 55.44). BASALT_EXP_DECODE_CPU_SHARE overrides it; "adaptive" restores
-// the old learned share.
-constexpr float kDsDecodeCpuShareDefault = 0.50f;
 // The 40 MoE layers' decode routing demand: damped 0.5 + 0.5 * ratio and mean-normalized to 1.000. Early layers (0-2),
 // the midpoint layers (19, 23), and the final layers (37-39) receive more main-card copies than quiet valleys (6-10, 24-29).
 constexpr float kLayerSlotWeights[40] = {
@@ -291,44 +284,6 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     }
     s.pool_affinity = tiers_.pool_affinity;
     s.pool_affinity_given = tiers_.pool_affinity_given;
-    // DeepSeek41 decode defaults (landing form; measured in the :18033 window 2026-12-31: sweep S50 verify 54.67 ms
-    // vs adaptive 58.56 vs control 63.09): whole-expert L3-domain (CCD) dispatch ON wherever the pool gate engages
-    // (>=2 L3 groups, >=2 workers, split_by_groups succeeds; n < G and single-L3 hosts fall back to the striped
-    // path), and the decode CPU share fixed at the sweep optimum kDsDecodeCpuShareDefault (bus share 0.50). The
-    // ExpertTierSpec defaults stay off / adaptive (-1) so every other model is unchanged.
-    // BASALT_EXP_POOL_CCD_WHOLE is a force-switch: off = 0/off/false/no; on = 1/true/yes/on; unset = on; anything
-    // else warns (one line per tier_spec call) and keeps the default (on).
-    s.pool_whole_experts = true;
-    if (const char* v = std::getenv("BASALT_EXP_POOL_CCD_WHOLE"); v && *v) {
-        std::string low(v);
-        for (char& c : low) c = (char) std::tolower((unsigned char) c);
-        if (low == "0" || low == "off" || low == "false" || low == "no")
-            s.pool_whole_experts = false;
-        else if (low == "1" || low == "true" || low == "yes" || low == "on")
-            s.pool_whole_experts = true;
-        else
-            basalt::log::warn(s.area.c_str(), "expert tier: BASALT_EXP_POOL_CCD_WHOLE=%s is not a boolean; whole-expert "
-                              "L3 dispatch stays on", v);
-    }
-    // BASALT_EXP_DECODE_CPU_SHARE: unset -> the fixed sweep optimum; "adaptive"/"auto" -> the old adaptive share
-    // (-1); a number in [0,1] -> the clamped fixed share; anything else warns (one line per tier_spec call) and
-    // keeps the default.
-    s.decode_cpu_share = kDsDecodeCpuShareDefault;
-    if (const char* v = std::getenv("BASALT_EXP_DECODE_CPU_SHARE"); v && *v) {
-        std::string low(v);
-        for (char& c : low) c = (char) std::tolower((unsigned char) c);
-        if (low == "adaptive" || low == "auto") {
-            s.decode_cpu_share = -1.f;
-        } else {
-            char* end = nullptr;
-            const double f = std::strtod(v, &end);
-            if (end != v && *end == '\0' && std::isfinite(f))
-                s.decode_cpu_share = (float) std::clamp(f, 0.0, 1.0);
-            else
-                basalt::log::warn(s.area.c_str(), "expert tier: BASALT_EXP_DECODE_CPU_SHARE=%s is not a number in [0,1] "
-                                  "or adaptive; the decode CPU share stays %.2f", v, kDsDecodeCpuShareDefault);
-        }
-    }
     // the profile ranks the 40 layers; a split card's tier holds a slice of them and takes its slice of the ranking
     s.expert_profile = tiers_.expert_profile;
     s.learn_profile = !tiers_.expert_profile_save.empty();

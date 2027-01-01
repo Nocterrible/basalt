@@ -160,12 +160,6 @@ public:
     bool split_by_groups(const std::vector<std::vector<int>>& groups);
     static constexpr int kMaxGroups = 4;
     int groups() const { return n_groups_; }
-    /// Whole-expert dispatch (with split_by_groups): a start/finish native batch of at least n_groups_ experts hands
-    /// each expert whole to one group (group g computes the experts e with e % n_groups_ == g, its gate/up and down
-    /// rows cut by the ungrouped parts; the blob is read by that group only); a batch of fewer experts than groups
-    /// runs the striped path unchanged. Off by default (BASALT_EXP_POOL_CCD_WHOLE).
-    void set_whole_experts(bool on) { whole_experts_ = on; }
-    bool whole_experts() const { return whole_experts_; }
     /// The group of the processor the calling thread runs on (0 without split_by_groups).
     int group_here() const;
     /// Warming (with split_by_groups): byte ranges read into the caches of the group that computes them, by the parked
@@ -367,8 +361,6 @@ private:
     // split_by_groups: the groups, each worker's, each logical processor's (-1: none), and per group the head of its
     // task list (epoch << 32 | tasks << 16 | next index); the gate/up and down parts per expert in each list
     int n_groups_ = 0;
-    bool whole_experts_ = false;   ///< split_by_groups batches assign whole experts per group (set_whole_experts)
-    bool whole_batch_ = false;     ///< the published mode-9 batch is a whole-expert one (n >= n_groups_); striped otherwise
     std::vector<int> worker_group_, cpu_group_;
     struct alignas(64) GroupHead {
         std::atomic<uint64_t> h{0};

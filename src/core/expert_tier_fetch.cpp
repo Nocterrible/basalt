@@ -377,22 +377,18 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
     // Single-miss PCIe fetches in short windows (m == 1, T <= 3) stream through non-evicting fetch_scratch
     // on cold first misses so they offload the CPU without evicting warm VRAM slots; repeat misses still admit.
     const bool single_miss_scratch = use_scratch && np == 1 && nf == 0 && win_tok < 4;
-    // A fixed decode CPU share (BASALT_EXP_DECODE_CPU_SHARE) freezes the bus share at 1 - F: used directly, without
-    // the adaptive clamps, and no probe fetch or probe rounding (finish_cpu learns nothing from a frozen share).
-    const bool fixed_share = decode_cpu_share_ >= 0.f;
-    const float share = fixed_share ? 1.f - decode_cpu_share_ : bus_share_[regime].load(std::memory_order_relaxed);
+    const float share = bus_share_[regime].load(std::memory_order_relaxed);
     bool observe = true;
     int left;
     if (warm) {
-        const bool probe = !fixed_share && np > 0 && np + nf >= 2 && (bus_probe_tick_.fetch_add(1, std::memory_order_relaxed) & 7u) == 0;
+        const bool probe = np > 0 && np + nf >= 2 && (bus_probe_tick_.fetch_add(1, std::memory_order_relaxed) & 7u) == 0;
         const auto split = core::policy::cold_bus_split(np, nf, share, probe);
         left = split.copies;
         observe = split.observe;
     } else {
-        left = fixed_share ? core::policy::fixed_bus_count(np, nf, share) : core::policy::adaptive_bus_count(np, nf, share);
+        left = core::policy::adaptive_bus_count(np, nf, share);
         // An all-bus layer gives finish_cpu no observation. Occasionally leave one miss on the CPU.
-        if (!fixed_share && nf == 0 && np >= 2 && left >= np && (bus_probe_tick_.fetch_add(1, std::memory_order_relaxed) & 31u) == 0)
-            left = np - 1;
+        if (nf == 0 && np >= 2 && left >= np && (bus_probe_tick_.fetch_add(1, std::memory_order_relaxed) & 31u) == 0) left = np - 1;
     }
     // A second card fetches a link-weighted share of the bus's misses over its own link into a scratch slot and computes
     // them there (half on symmetric links; proportionally less/more on asymmetric PCIe topologies). Their main card slots

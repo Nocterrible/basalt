@@ -277,11 +277,6 @@ int main(int argc, char** argv) {
     }
     std::printf("pool_native_test: %d runs over %zu formats, %d mismatches\n", checked, formats.size(), bad);
     bad += trellis_pool_check(W);
-    {
-        const int wpar = whole_expert_parity(W, formats);
-        if (wpar < 0) return 77;   // the host gave no two non-empty CPU groups to pin the workers to
-        bad += wpar;
-    }
 
     // Bounds checks in native_fmt and expert_layout_load_text, Q2_0 null-act fallback, and Q2_0 swiglu_limit parity.
     {

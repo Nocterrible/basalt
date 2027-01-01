@@ -78,13 +78,6 @@ struct ExpertTierSpec {
     // tiers share ONE pool (the machine's worker budget once), so both cards' CPU shares take turns on the same
     // workers rather than each holding half of them idle. Default null: every other model starts its own pool, unchanged.
     std::shared_ptr<kernels::cpu::ExpertPool> shared_pool;
-    /// Whole-expert dispatch per L3 domain (split_by_groups + set_whole_experts). Default false here: only
-    /// DeepSeek41's tier_spec sets it on (BASALT_EXP_POOL_CCD_WHOLE overrides); every other model is unchanged.
-    bool pool_whole_experts = false;
-    /// The decode CPU share F (0..1) of the pinned-miss split; the main card's decode bus share is frozen at B = 1 - F.
-    /// Default -1 (adaptive share): only DeepSeek41's tier_spec sets a fixed share (0.50; BASALT_EXP_DECODE_CPU_SHARE
-    /// overrides, "adaptive" restores -1).
-    float decode_cpu_share = -1.f;
     std::string expert_profile;   ///< the routing order of the experts (empty: the file's own)
     bool learn_profile = false;    ///< count lookups independently of the map and victim policy
     /// When this tier covers only a slice of the model's layers (a `--gpu-mode split` card): the model's total MoE

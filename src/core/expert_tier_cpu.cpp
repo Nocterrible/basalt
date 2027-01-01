@@ -161,13 +161,10 @@ void ExpertTier::finish_cpu() {
         // Only a layer that ran a CPU batch beside the bus measures anything: with every miss on the bus the query says
         // busy no matter how the split performs.
         const bool bus_busy = (q == cudaErrorNotReady) || peer_busy;
-        // a frozen share (BASALT_EXP_DECODE_CPU_SHARE) is not learned: finish_cpu leaves bus_share_ alone
-        if (decode_cpu_share_ < 0.f) {
-            const int reg = core::policy::bus_regime(window_tokens_.load(std::memory_order_relaxed));
-            const float cur = bus_share_[reg].load(std::memory_order_relaxed);
-            const uint32_t obs = bus_obs_[reg].fetch_add(1, std::memory_order_relaxed);
-            bus_share_[reg].store(core::policy::update_bus_share(cur, bus_busy, obs), std::memory_order_relaxed);
-        }
+        const int reg = core::policy::bus_regime(window_tokens_.load(std::memory_order_relaxed));
+        const float cur = bus_share_[reg].load(std::memory_order_relaxed);
+        const uint32_t obs = bus_obs_[reg].fetch_add(1, std::memory_order_relaxed);
+        bus_share_[reg].store(core::policy::update_bus_share(cur, bus_busy, obs), std::memory_order_relaxed);
     }
 }
 

@@ -938,60 +938,6 @@ int main() {
         CHECK(g.allow(0, 15, 0, 6, false));
     }
 
-    // Fixed decode CPU share override (BASALT_EXP_DECODE_CPU_SHARE F): bus share B = 1 - F, no adaptive clamp.
-    {
-        // hand-computed anchors (independent of the formula the loop below mirrors):
-        CHECK(fixed_bus_count(3, 1, 0.25f) == 1);    // m=4, floor(1.0)=1, cpu=max(1,3)=3
-        CHECK(fixed_bus_count(2, 0, 0.15f) == 0);    // floor(0.3)=0, no probe floor when frozen
-        CHECK(adaptive_bus_count(2, 0, 0.15f) == 1); // adaptive keeps its one-probe floor
-        CHECK(fixed_bus_count(8, 0, 0.95f) == 8);    // m=8, nearest(7.6)=8, past kBusShareMax
-        CHECK(fixed_bus_count(4, 0, 0.95f) == 4);    // m=4, nearest(3.8)=4
-        CHECK(fixed_bus_count(3, 2, 0.5f) == 2);     // m=5, floor(2.5)=2, cpu=max(2,3)=3
-        CHECK(fixed_bus_count(0, 3, 0.9f) == 0);     // nothing pinned: bus fetches nothing
-        for (const float F : {0.f, 0.25f, 0.5f, 0.75f, 1.f}) {
-            const float B = 1.f - F;
-            for (const int np : {0, 1, 2, 3, 4, 6, 8}) {
-                for (const int nf : {0, 1, 2, 4}) {
-                    const int m = np + nf;
-                    const int bus = fixed_bus_count(np, nf, B);
-                    // adaptive_bus_count's rounding with no clamp and no probe fetch: nearest above 0.55, floor below
-                    const int want = B > 0.55f ? (int) (m * B + 0.5f) : (int) (m * B);
-                    const int cpu = std::max(nf, m - want);
-                    const int expect = std::min(np, std::max(0, m - cpu));
-                    CHECK(bus == expect);
-                    // the bus fetches only pinned misses; the CPU takes every file miss and the rest of the pinned
-                    CHECK(bus <= np);
-                    CHECK(m - bus >= nf);
-                    // total dispatched pinned experts (bus-fetched + CPU-computed) == np + nf
-                    CHECK(bus + (m - bus) == np + nf);
-                    // no clamp at the extremes
-                    if (F == 0.f) CHECK(bus == np);
-                    if (F == 1.f) CHECK(bus == 0);
-                }
-            }
-            // the even split (F = 0.5 -> B = 0.5) is exactly bus_count
-            if (F == 0.5f)
-                for (const int np : {0, 1, 2, 3, 4, 6})
-                    for (const int nf : {0, 1, 2, 4}) CHECK(fixed_bus_count(np, nf, B) == bus_count(np, nf));
-            // sub-1.0 F within the adaptive clamp band (B in [0.15, 0.95]): same as adaptive_bus_count except for
-            // the adaptive path's observation gates, which a frozen share drops: its one-probe floor (m >= 2) and
-            // its lone-miss gate (a lone pinned miss stays on the CPU in the adaptive path until B reaches kBusShareSingle).
-            if (F == 0.25f || F == 0.5f || F == 0.75f) {
-                for (const int np : {0, 1, 2, 3, 4, 6})
-                    for (const int nf : {0, 1, 2, 4}) {
-                        const int m = np + nf;
-                        const bool probe_floor = (int) (m * B) == 0 && np > 0 && m >= 2;
-                        const bool lone_gate = m == 1 && np > 0 && B < kBusShareSingle;
-                        const int want = B > 0.55f ? (int) (m * B + 0.5f) : (int) (m * B);
-                        const int cpu = std::max(nf, m - want);
-                        const int raw = std::min(np, std::max(0, m - cpu));
-                        CHECK(fixed_bus_count(np, nf, B) == (probe_floor ? 0 : lone_gate ? raw : adaptive_bus_count(np, nf, B)));
-                        if (lone_gate) CHECK(adaptive_bus_count(np, nf, B) == 0);
-                    }
-            }
-        }
-    }
-
     if (g_fail) return 1;
     std::printf("tier_policy_test: ok\n");
     return 0;
