@@ -51,9 +51,6 @@ void Session::free_card(int c) {
     for (cudaGraphExec_t e : tail_g_)
         if (e) cudaGraphExecDestroy(e);
     tail_g_.clear();
-    for (cudaGraphExec_t e : batch_post_g_)
-        if (e) cudaGraphExecDestroy(e);
-    batch_post_g_.clear();
     for (cudaEvent_t& e : eng_ev_)
         if (e) cudaEventDestroy(e);
     eng_ev_.clear();
@@ -166,7 +163,6 @@ bool Session::init_card(int card, std::string& err) {
     const size_t adapted = m_.adapters() ? 2 : 1;
     head_g_.assign(adapted * g_.n_layers * 2 * kMaxWindow * 2, nullptr);   // [adapted][lossy][T - 1][layer][with previous tail]
     tail_g_.assign(adapted * g_.n_layers * kMaxWindow, nullptr);           // [adapted][T - 1][layer]
-    batch_post_g_.assign((size_t) g_.n_layers * (size_t) (m_.batch_rows() + 1), nullptr);
     constexpr int W = kMaxWindow;
     // the session's own rows that live with its conversation, in the card's region of it: the logits on the head card,
     // the drafter's feature rows on every card whose target layers tap them

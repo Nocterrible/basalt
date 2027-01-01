@@ -317,37 +317,26 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
             }
             if (!op_[card]->attention_rows(il, v.n, segs, r0, nr, R, wpos[card], normed_, attn_out_, st, err_)) return false;
         }
-        const auto post_attn = [&]() -> bool {
-            hc_post(attn_out_, x_, coef_a_, kHcCoef, R, (int) n, x2_, st);
-            hc_mixes(x2_, wf(il, "hc_ffn_fn.weight"), wf(il, "hc_ffn_scale.weight"), wf(il, "hc_ffn_base.weight"), R, hca, hc_ws_, coef_f,
-                     stream_);
-            hc_pre_rms_norm(x2_, coef_a_, kHcCoef, wf(il, "ffn_norm.weight"), R, (int) n, g_.rms_eps,
-                                nullptr, normed_, st);
-            DS_CUDA(cudaEventRecord(row_ev_[0], stream_));
-            DS_CUDA(cudaStreamWaitEvent(row_st_, row_ev_[0], 0));
-            if (!ops_->stage_rows(R, normed_, row_st_, err_)) return false;
-            DS_CUDA(cudaEventRecord(row_ev_[1], row_st_));
-            if (lossy_) {   // the lossy routing flags: the experts the GPUs hold, as a solo window routes
-                ra.held = lossy_->held_tabs(il - m_.tier_lo(card_));   // its tier knows its layers from 0
-                ra.prior = lossy_->route_prior();
-            }
-            route_tokens(m_, il, normed_, wf(il, "exp_probs_b.bias"), R, ra, rlogits_, ids_, rw_, st);
-            if (lossy_ && lossy_->route_tail_skip() > 0)
-                kernels::route_tail_skip(ids_, rw_, ra.held, R * g_.n_used, g_.n_used, lossy_->route_tail_skip(), g_.n_expert,
-                                         lossy_->route_counts(), st);
-            DS_CUDA(cudaStreamWaitEvent(stream_, row_ev_[1], 0));
-            ops_->stage_ids(R, ids_, st);
-            if (!ops_->shared_expert_window(il, R, normed_, sh_out_, st, err_)) return false;
-            return true;
-        };
-        const bool post_graph = !split_ && !lossy_ && m_.adapters() == nullptr && dump_dir_.empty() && card == 0 &&
-                                op_[(size_t) card]->graph_capable();
-        if (post_graph) {
-            cudaGraphExec_t& gx = batch_post_g_[(size_t) il * (size_t) (m_.batch_rows() + 1) + (size_t) R];
-            if (!run_graph(gx, ctxp::graph_use_node_priority(false, R, m_.tiers().reproducible), post_attn)) return false;
-        } else if (!post_attn()) {
-            return false;
+        hc_post(attn_out_, x_, coef_a_, kHcCoef, R, (int) n, x2_, st);
+        hc_mixes(x2_, wf(il, "hc_ffn_fn.weight"), wf(il, "hc_ffn_scale.weight"), wf(il, "hc_ffn_base.weight"), R, hca, hc_ws_, coef_f,
+                 stream_);
+        hc_pre_rms_norm(x2_, coef_a_, kHcCoef, wf(il, "ffn_norm.weight"), R, (int) n, g_.rms_eps,
+                            nullptr, normed_, st);
+        DS_CUDA(cudaEventRecord(row_ev_[0], stream_));
+        DS_CUDA(cudaStreamWaitEvent(row_st_, row_ev_[0], 0));
+        if (!ops_->stage_rows(R, normed_, row_st_, err_)) return false;
+        DS_CUDA(cudaEventRecord(row_ev_[1], row_st_));
+        if (lossy_) {   // the lossy routing flags: the experts the GPUs hold, as a solo window routes
+            ra.held = lossy_->held_tabs(il - m_.tier_lo(card_));   // its tier knows its layers from 0
+            ra.prior = lossy_->route_prior();
         }
+        route_tokens(m_, il, normed_, wf(il, "exp_probs_b.bias"), R, ra, rlogits_, ids_, rw_, st);
+        if (lossy_ && lossy_->route_tail_skip() > 0)
+            kernels::route_tail_skip(ids_, rw_, ra.held, R * g_.n_used, g_.n_used, lossy_->route_tail_skip(), g_.n_expert,
+                                     lossy_->route_counts(), st);
+        DS_CUDA(cudaStreamWaitEvent(stream_, row_ev_[1], 0));
+        ops_->stage_ids(R, ids_, st);
+        if (!ops_->shared_expert_window(il, R, normed_, sh_out_, st, err_)) return false;
         if (il == 0 || (split_ && il == xcut_)) ops_->begin_token(v.reqs[0].pos, R);
         if (drafter_ && il == feat_last_) {
             // every target row is in the sessions' feature rows: the drafter stages one session's beside the window (it
