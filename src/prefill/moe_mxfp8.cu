@@ -48,6 +48,17 @@ constexpr int kAStage4 = kACodeBytes4 + kAScaleBytes4;
 constexpr int kNS4 = 2;
 constexpr int kSmemBytes4 = kNS4 * (kAStage4 + kB4Stage);   // 45824 B
 
+// A stale CUDA error from earlier, unrelated work must not be blamed on this launch (D1, ledger 4539): take any
+// pending error before a launch (peek, then clear, logged by code — never by a kernel name), so ck() after the launch
+// reads only this launch's own error.
+inline void ck_clear_stale() {
+    const cudaError_t before = cudaPeekAtLastError();
+    if (before != cudaSuccess) {
+        (void) cudaGetLastError();
+        basalt::log::warn("basalt", "prefill mxfp8: dropped a stale CUDA error (code %d) before a kernel launch", (int) before);
+    }
+}
+
 void ck(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -788,6 +799,7 @@ static void plan_blocks_for(const int32_t* bounds, int n, int32_t* blk_off, void
     }
     int p2 = 1;
     while (p2 < n) p2 <<= 1;
+    ck_clear_stale();
     plan_blocks_kernel<<<1, p2, 0, (cudaStream_t) stream>>>(bounds, n, blk_off, block_tokens);
     ck(name);
 }
@@ -813,6 +825,7 @@ void launch_quantize(const char* name, const T* x, int64_t grid_rows, int64_t ac
     const int threads = gpr <= 32 ? gpr * 32 : 256;
     const dim3 grid((unsigned) grid_rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
     auto* codes = static_cast<uint8_t*>(act);
+    ck_clear_stale();
     quantize_mxfp8_kernel<T><<<grid, threads, 0, (cudaStream_t) stream>>>(
         x, act_rows, cols, ld, codes, codes + scale_off(act_rows, cols), first, end, ids);
     ck(name);
@@ -847,6 +860,7 @@ void swiglu_clamped_quantize(const float* gate, const float* up, int64_t rows, i
     const int threads = gpr <= 32 ? gpr * 32 : 256;
     const dim3 grid((unsigned) rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
     auto* codes = static_cast<uint8_t*>(act);
+    ck_clear_stale();
     swiglu_clamped_mxfp8_kernel<<<grid, threads, 0, (cudaStream_t) stream>>>(gate, up, rows, n_ff, limit, codes,
                                                                              codes + scale_off(rows, n_ff));
     ck("swiglu_clamped_quantize");
@@ -864,6 +878,7 @@ void write_table(const BlobTable& t, unsigned long long* dst, void* stream) {
         basalt::log::error("basalt", "prefill mxfp8: write_table n=%d", t.n);
         std::exit(1);
     }
+    ck_clear_stale();
     write_table_kernel<<<1, kTableMax, 0, (cudaStream_t) stream>>>(t, dst);
     ck("write_table");
 }
@@ -958,6 +973,7 @@ void run(const Product& p, void* stream) {
         basalt::log::error("basalt", "prefill mxfp8: column-major weights take MXFP4 blocks");
         std::exit(1);
     }
+    ck_clear_stale();
     if (p.w_mxfp4) {
         if (p.swiglu) {
             basalt::log::error("basalt", "prefill mxfp8: MXFP4 weights take the plain product");

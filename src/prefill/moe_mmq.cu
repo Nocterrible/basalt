@@ -21,6 +21,14 @@ void ck(cudaError_t e, const char* what) {
     }
 }
 
+inline void ck_clear_stale() {
+    const cudaError_t before = cudaPeekAtLastError();
+    if (before != cudaSuccess) {
+        (void) cudaGetLastError();
+        basalt::log::warn("basalt", "prefill mmq: dropped a stale CUDA error (code %d) before a kernel launch", (int) before);
+    }
+}
+
 int64_t pad512(int64_t n) { return (n + 511) / 512 * 512; }
 
 // MXFP8 (block_mxfp8: 4 UE8M0 scales, then 128 E4M3 codes) runs on prefill/moe_mxfp8.hpp's block-scaled FP8 tensor-core
@@ -281,6 +289,7 @@ int64_t q8_blocks(int64_t cols) { return pad512(cols) / (4 * QK8_1); }
 void quantize(const float* x, const int32_t* ids, void* xq, int t, int64_t cols, int64_t ld, int64_t rows, void* stream) {
     if (rows <= 0) return;
     if (t == kMxfp8) return mxfp8::quantize_rows(x, ids, rows, cols, ld, xq, stream);
+    ck_clear_stale();
     quantize_mmq_q8_1_cuda(x, ids, xq, (ggml_type) t, cols, ld, pad512(cols), rows, (cudaStream_t) stream);
     ck(cudaGetLastError(), "quantize");
 }
