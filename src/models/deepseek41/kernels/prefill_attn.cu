@@ -329,38 +329,18 @@ __global__ void __launch_bounds__(kThreads, 1) mqa_tc_fused_kernel(MqaArgs a, bo
             if (!any) continue;
             if (l16 == 0) row_ok[c_load] = r >= 0 ? 1 : 0;
             uint16_t* dst = ks + c_load * kLd + l16 * 32;
-            if constexpr (kPacked) {
-                if (r >= 0) {
-                    const uint8_t* row = comp_base + (size_t) r * kCompRowBytes;
-                    const uint4 q = reinterpret_cast<const uint4*>(row)[l16];
-                    const uint16_t sc16 = reinterpret_cast<const uint16_t*>(row + kLatent / 2)[l16];
-                    const __half2 hs0 = __half2half2(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) (sc16 & 0xffu), __NV_E4M3)));
-                    const __half2 hs1 = __half2half2(__half(__nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) (sc16 >> 8), __NV_E4M3)));
-                    *reinterpret_cast<uint4*>(dst) = fp4x8_to_h8(q.x, hs0);
-                    *reinterpret_cast<uint4*>(dst + 8) = fp4x8_to_h8(q.y, hs0);
-                    *reinterpret_cast<uint4*>(dst + 16) = fp4x8_to_h8(q.z, hs1);
-                    *reinterpret_cast<uint4*>(dst + 24) = fp4x8_to_h8(q.w, hs1);
-                } else {
-                    const uint4 z = make_uint4(0, 0, 0, 0);
-                    *reinterpret_cast<uint4*>(dst) = z;
-                    *reinterpret_cast<uint4*>(dst + 8) = z;
-                    *reinterpret_cast<uint4*>(dst + 16) = z;
-                    *reinterpret_cast<uint4*>(dst + 24) = z;
-                }
+            if (r >= 0) {
+                const uint4* src = reinterpret_cast<const uint4*>(comp_base + (size_t) r * kAttnHeadDim * 2) + l16 * 4;
+                *reinterpret_cast<uint4*>(dst) = src[0];
+                *reinterpret_cast<uint4*>(dst + 8) = src[1];
+                *reinterpret_cast<uint4*>(dst + 16) = src[2];
+                *reinterpret_cast<uint4*>(dst + 24) = src[3];
             } else {
-                if (r >= 0) {
-                    const uint4* src = reinterpret_cast<const uint4*>(comp_base + (size_t) r * kAttnHeadDim * 2) + l16 * 4;
-                    *reinterpret_cast<uint4*>(dst) = src[0];
-                    *reinterpret_cast<uint4*>(dst + 8) = src[1];
-                    *reinterpret_cast<uint4*>(dst + 16) = src[2];
-                    *reinterpret_cast<uint4*>(dst + 24) = src[3];
-                } else {
-                    const uint4 z = make_uint4(0, 0, 0, 0);
-                    *reinterpret_cast<uint4*>(dst) = z;
-                    *reinterpret_cast<uint4*>(dst + 8) = z;
-                    *reinterpret_cast<uint4*>(dst + 16) = z;
-                    *reinterpret_cast<uint4*>(dst + 24) = z;
-                }
+                const uint4 z = make_uint4(0, 0, 0, 0);
+                *reinterpret_cast<uint4*>(dst) = z;
+                *reinterpret_cast<uint4*>(dst + 8) = z;
+                *reinterpret_cast<uint4*>(dst + 16) = z;
+                *reinterpret_cast<uint4*>(dst + 24) = z;
             }
             __syncthreads();
             run_mma_tile();
