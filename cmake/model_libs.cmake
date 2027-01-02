@@ -311,9 +311,10 @@ endif()
 
 if(BASALT_MODEL_HY4FLASH)
 add_library(hy4flash_kernels STATIC src/models/hy4flash/kernels/mla.cu src/models/hy4flash/kernels/ops.cu
-  src/models/hy4flash/kernels/indexer.cu)
+  src/models/hy4flash/kernels/indexer.cu src/models/hy4flash/kernels/dense_mul1.cu)
 set_target_properties(hy4flash_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})   # packed E2M1 KV decode
 target_include_directories(hy4flash_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(hy4flash_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/cuda)   # exl3 rows/primitives headers
 target_link_libraries(hy4flash_kernels PUBLIC prefill_q8 ${_gpu_runtime_target})
 add_library(model_hy4flash STATIC src/models/hy4flash/adapter.cpp src/models/hy4flash/pretok_hy4.cpp src/models/hy4flash/pack.cpp
   src/models/hy4flash/places.cpp src/models/hy4flash/model.cpp src/models/hy4flash/memory_plan.cpp src/models/hy4flash/session.cpp src/models/hy4flash/session_attention.cpp src/models/hy4flash/session_batch.cpp src/models/hy4flash/session_bufs.cpp
@@ -351,9 +352,11 @@ if(BUILD_TESTING)
   add_executable(hy4flash_kernels_parity src/models/hy4flash/kernels/kernels_parity.cpp
                  src/models/hy4flash/kernels/kernels_parity_mla.cpp
                  src/models/hy4flash/kernels/kernels_parity_indexer.cpp
-                 src/models/hy4flash/kernels/kernels_parity_experts.cpp)
+                 src/models/hy4flash/kernels/kernels_parity_experts.cpp
+                 src/models/hy4flash/kernels/kernels_parity_exl3.cpp)
   target_include_directories(hy4flash_kernels_parity PRIVATE ${_gpu_include_directories})
-  target_link_libraries(hy4flash_kernels_parity PRIVATE hy4flash_kernels window_gemm mmq prefill_fp4 prefill_q8 kernels ggml_quants ${_gpu_runtime_target})
+  target_link_libraries(hy4flash_kernels_parity PRIVATE hy4flash_kernels window_gemm mmq prefill_fp4 prefill_q8
+    kernels kernels_cpu ggml_quants ${_gpu_runtime_target})
   basalt_gpu_test(NAME hy4flash_kernels_parity COMMAND hy4flash_kernels_parity)
   set_tests_properties(hy4flash_kernels_parity PROPERTIES SKIP_RETURN_CODE 77)
   add_executable(hy4flash_context_policy_test src/models/hy4flash/context_policy_test.cpp)
