@@ -168,6 +168,9 @@ refused with the modes it runs.
 - An STQ `v8` layer runs its VRAM-resident experts of 24 rows or fewer in grouped launches, and stages the rest per
   expert: fused over the compressed blob when small, or dequantized to FP16 for the gate/up product, the clamped SwiGLU
   and the down product when large.
+- Dense projections stored as EXL3 mul1 blobs (a hybrid pack's type 224 + k2 tensors, declared in `meta.exl3`) run
+  prompts of 32 rows or more as Q8 planes through `prefill::q8`, and smaller calls as a trellis tensor-core product
+  ([precision](../precision/hy41-flash.md#dense-exl3-projections)).
 - The indexer scores every pooled key for every row, so its cost grows with the context. At 1,015,207 tokens with `--kv fp8`
   the prompt read in 486 s (2,090 tok/s, both cards at their default power limits) and a needle at 50 % was found. Needles at
   10, 50 and 90 % of a 253,410-token prompt were found with either cache format.

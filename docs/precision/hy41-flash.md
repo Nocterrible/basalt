@@ -288,3 +288,6 @@ via `cublasLtMatmulAlgoCheck` (`StqPeerTuner` is disabled under `--reproducible`
   `−0.07%`; `pp16384` `2,037.6 → 2,033.8` t/s, `−0.19%`; `conv` `63.26 → 62.11` ms/window at `300 W`). Unlike-SM-count
   verification (e.g. RTX 5090 + RTX 5060 Ti on CUDA 13.3) requires testing on heterogeneous hardware.
 
+## Dense EXL3 projections
+
+Hybrid hy4flash packs may store dense projections as EXL3 mul1 blobs (type 224 + k2, with k2 = 2 to 8, 10, 12, 14 or 16 for K 1 to 8 and 1.5, 2.5 and 3.5): inputs are whole 128-value blocks, outputs 64-row blocks with a 64-row tail stored at 128 rows, and the pack's `meta.exl3` names the format. Prompt calls of 32 rows or more dequantize the matrix once to Q8 planes in scratch and run `prefill::q8::gemm`; smaller calls decode the trellis on tensor cores in blocks of at most 256 rows. The parity suite compares the dense prompt Q8 path against a double-precision reference (measured NMSE 0.81% on the 1536-row fixture, within its 2% bound) and the decode path (NMSE 0.000%), with row invariance bitwise.
